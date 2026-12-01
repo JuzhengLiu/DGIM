@@ -28,9 +28,13 @@ from src.utils.checkpoint import load_matcher
 
 SEED = 66
 PAIR_FIELDS = ('split', 'scene', 'image0', 'image1', 'homography')
+PROFILES = {
+    'smoke': {'batch': 1, 'pretrain': 2, 'finetune': 1},
+    'pilot': {'batch': 2, 'pretrain': 6, 'finetune': 2},
+}
 
 
-def prepare(out, paths_file):
+def prepare(out, paths_file, profile):
     paths = load_paths(paths_file)
     data_root = Path(paths['train_data_root']).resolve()
     production_dirs = [REPO_ROOT, data_root] + [
@@ -56,19 +60,45 @@ def prepare(out, paths_file):
         raise ValueError(f'This test needs 8 distinct scenes with at least 4 targets; found {len(eligible)}.')
     selected = rng.sample(eligible, 8)
     out.mkdir(parents=True, exist_ok=True)
-    rows = []
+    selections = []
     for split, scenes, count in [('train', selected[:4], 4), ('holdout', selected[4:], 2)]:
         for scene in scenes:
             leaves = by_scene[scene]
             leaf = rng.choice(sorted(leaf for leaf, pairs in leaves.items() if len(pairs) >= count))
             for ref, target, matrix in sorted(rng.sample(sorted(leaves[leaf]), count)):
-                for relative in (ref, target, matrix):
-                    dest = out / split / relative
-                    if not dest.exists():
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copyfile(data_root / relative, dest)
-                rows.append(dict(zip(PAIR_FIELDS, (split, scene, ref.as_posix(),
-                                                   target.as_posix(), matrix.as_posix()))))
+                selections.append((split, scene, ref, target, matrix))
+    if profile == 'pilot':
+        # Draw the original split first so that changing the amount of training
+        # data cannot change the holdout RNG state or the order of its 8 pairs.
+        holdout = [selection for selection in selections if selection[0] == 'holdout']
+        selections = []
+        pilot_rng = random.Random(SEED + 1)
+        for scene in selected[:4]:
+            leaves = [sorted(pairs) for _, pairs in sorted(by_scene[scene].items())]
+            pilot_rng.shuffle(leaves)
+            for pairs in leaves:
+                pilot_rng.shuffle(pairs)
+            if sum(map(len, leaves)) < 24:
+                raise ValueError(f'The preset training scene {scene} has fewer than 24 pairs.')
+            # Visit each reference once per round before reusing one.
+            count = 0
+            while count < 24:
+                for pairs in leaves:
+                    if pairs:
+                        selections.append(('train', scene, *pairs.pop()))
+                        count += 1
+                    if count == 24:
+                        break
+        selections.extend(holdout)
+    rows = []
+    for split, scene, ref, target, matrix in selections:
+        for relative in (ref, target, matrix):
+            dest = out / split / relative
+            if not dest.exists():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(data_root / relative, dest)
+        rows.append(dict(zip(PAIR_FIELDS, (split, scene, ref.as_posix(),
+                                           target.as_posix(), matrix.as_posix()))))
     with (out / 'split.csv').open('x', newline='', encoding='utf-8') as stream:
         writer = csv.DictWriter(stream, fieldnames=PAIR_FIELDS)
         writer.writeheader()
@@ -82,7 +112,9 @@ def prepare(out, paths_file):
         stage_settings = yaml.safe_load(Path(source).read_text(encoding='utf-8-sig'))
         stage_settings['TRAINER'].update(SEED=SEED, SAVE_LAST=True, SAVE_EVERY_N_EPOCHS=1,
                                          EARLY_STOP_ENABLED=False, ACCELERATOR='gpu', DEVICES=1,
-                                         NUM_NODES=1, NUM_WORKERS=0, ACCUMULATE_GRAD_BATCHES=1)
+                                         NUM_NODES=1, NUM_WORKERS=0, ACCUMULATE_GRAD_BATCHES=1,
+                                         RUN_NAME=profile, MAX_EPOCHS=PROFILES[profile][stage],
+                                         BATCH_SIZE=PROFILES[profile]['batch'])
         if stage == 'pretrain':
             stage_settings.setdefault('TEACHER', {}).update(ENABLED=True, WEIGHT=0.05,
                                                             RAMP_EPOCHS=5, STOP_EPOCH=10)
@@ -93,23 +125,24 @@ def prepare(out, paths_file):
                  checkpoint_dir=str(checkpoints), log_dir=str(out / 'training'),
                  demo_output_dir=str(out / 'matches'), pretrain_init_checkpoint=None,
                  pretrain_resume_checkpoint=None, finetune_resume_checkpoint=None,
-                 finetune_init_checkpoint=str(student / 'pretrain/smoke/last.ckpt'),
-                 matcher_checkpoint=str(student / 'finetune/smoke/last.ckpt'))
+                 finetune_init_checkpoint=str(student / 'pretrain' / profile / 'last.ckpt'),
+                 matcher_checkpoint=str(student / 'finetune' / profile / 'last.ckpt'))
     with (out / 'paths.yml').open('x', encoding='utf-8') as stream:
         yaml.safe_dump({'paths': paths}, stream, sort_keys=False, allow_unicode=True)
-    print(f'Seed {SEED}, 16 training pairs and 8 held-out pairs across 8 scenes. {out / "split.csv"}')
+    print(f'{profile}: seed {SEED}, {len(rows)-8} training pairs and 8 held-out pairs across 8 scenes. {out / "split.csv"}')
 
 
-def training_history(log_dir, label):
+def training_history(paths, label):
     history = {}
     for stage in ('pretrain', 'finetune'):
-        events = EventAccumulator(str(Path(log_dir) / label / stage / 'smoke' / 'version_0'))
+        stage_config = load_stage_config(paths, stage).TRAINER
+        events = EventAccumulator(str(Path(paths['log_dir']) / label / stage / stage_config.RUN_NAME / 'version_0'))
         events.Reload()
         metrics = {}
         for metric in ('loss_match', 'loss_teacher'):
             entries = events.Scalars(f'train/epoch_{metric}')
             metrics[metric] = [float(entry.value) for entry in entries]
-            expected_epochs = 2 if stage == 'pretrain' else 1
+            expected_epochs = stage_config.MAX_EPOCHS
             if len(entries) != expected_epochs or not all(math.isfinite(entry.value) for entry in entries):
                 raise ValueError(f'{label}/{stage} has missing or nonfinite {metric}: {metrics[metric]}')
         history[stage] = metrics
@@ -163,7 +196,7 @@ def score(out, checkpoint, label, device, size, trained_here):
                    heldout_pairs=len(results), zero_match_pairs=sum(r['matches'] == 0 for r in results),
                    raw_matches=total, correct_at_3px=correct, precision_at_3px=correct / total if total else None)
     if trained_here:
-        summary['training'] = training_history(paths['log_dir'], label)
+        summary['training'] = training_history(paths, label)
     else:
         summary['training'] = 'External checkpoint, evaluated only; original training budget.'
     with csv_path.open('x', newline='', encoding='utf-8') as stream:
@@ -181,6 +214,7 @@ def main():
     setup = commands.add_parser('prepare')
     setup.add_argument('--out', type=Path, required=True)
     setup.add_argument('--paths', help='Optional source paths YML; defaults to current server settings.')
+    setup.add_argument('--profile', choices=tuple(PROFILES), default='smoke')
     evaluate = commands.add_parser('score')
     evaluate.add_argument('--out', type=Path, required=True)
     evaluate.add_argument('--checkpoint', type=Path, required=True)
@@ -191,7 +225,7 @@ def main():
     args = parser.parse_args()
     out = args.out.expanduser().resolve()
     if args.command == 'prepare':
-        prepare(out, args.paths)
+        prepare(out, args.paths, args.profile)
     else:
         score(out, args.checkpoint.expanduser().resolve(), args.label, args.device, args.size, args.trained_here)
 
