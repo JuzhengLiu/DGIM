@@ -1,6 +1,6 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v7**。新增按 GPU 选择 PyTorch 的分步安装方式，以及在 tmux 中使用真实教师、BIT 数据和两个匹配器完成短训对照的入口。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v7**。已在 RTX 5090、Python 3.10、PyTorch 2.7.1+cu128、Lightning 2.2.5 上验证真实教师缓存、两阶段训练、batch 4 断点恢复、权重加载和无界面推理。tmux 测试入口提供短训对照与留出集匹配指标。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
 预训练与微调是**两次手动启动的独立训练**，前者结束后程序退出，不自动启动后者：
 
@@ -156,6 +156,8 @@ python -m pip install --no-deps -r requirements-augmentation.txt
 ```bash
 bash tools/smoke/start_smoke.sh ../DGIM_server_runs 0
 ```
+
+需要观察稍大训练预算下的匹配效果时，在同一命令末尾加 `pilot`。两种骨干各用 96 对图像、batch 2，分别预训练 6 轮、微调 2 轮。两种测试都用相同的 8 对留出图和默认匹配阈值。`session.log` 保存命令、训练和评分输出，`test/score-*-summary.yml` 记录匹配数与训练损失。两种测试都将临时配置和权重写入新建的实验目录。
 
 ### 1. 生成一次教师缓存
 
