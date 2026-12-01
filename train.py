@@ -1,6 +1,7 @@
 """Run one manually selected DGIM training stage; never starts another stage."""
 
 import argparse
+from pathlib import Path
 
 from loguru import logger
 import pytorch_lightning as pl
@@ -38,9 +39,15 @@ def parse_args():
     parser.add_argument('--save-every-n-epochs', type=int, default=None)
     parser.add_argument('--pretrained', '--ckpt_path', dest='pretrained', default=None,
                         help="initialize matcher only; overrides this stage's init checkpoint path")
-    parser.add_argument('--resume', '--resume_from_checkpoint', dest='resume', default=None,
+    resume = parser.add_mutually_exclusive_group()
+    resume.add_argument('--resume', '--resume_from_checkpoint', dest='resume', default=None,
                         help="resume the same stage, writing back to this checkpoint's directory")
-    parser.add_argument('--disable-checkpoint', '--disable_ckpt', dest='disable_ckpt', action='store_true')
+    resume.add_argument('--fresh', action='store_true',
+                        help='start a new run even when a resume checkpoint is set in the paths YML')
+    checkpoints = parser.add_mutually_exclusive_group()
+    checkpoints.add_argument('--disable-checkpoint', '--disable_ckpt', dest='disable_ckpt', action='store_true')
+    checkpoints.add_argument('--write-checkpoint-path', type=Path, metavar='FILE',
+                             help='after training, write the final checkpoint path to FILE')
     return parser.parse_args()
 
 
@@ -87,6 +94,22 @@ def main():
         args.checkpoint_dir, config.TRAINER.SAVE_EVERY_N_EPOCHS,
     )
     trainer.fit(model, datamodule=data_module, ckpt_path=args.resume_checkpoint)
+    device = trainer.strategy.root_device
+    if device.type == 'cuda':
+        logger.info(
+            'Stage={} rank={} CUDA peak allocated={:.3f} GB, reserved={:.3f} GB',
+            args.stage, trainer.global_rank, torch.cuda.max_memory_allocated(device) / 1e9,
+            torch.cuda.max_memory_reserved(device) / 1e9,
+        )
+    if args.write_checkpoint_path is not None and trainer.is_global_zero:
+        if trainer.interrupted:
+            raise SystemExit(130)
+        checkpoint = trainer.checkpoint_callback
+        # Without a rolling last.ckpt the final epoch archive is the latest save.
+        final_path = Path(checkpoint.last_model_path or checkpoint.best_model_path).resolve(strict=True)
+        if not final_path.is_file():
+            raise FileNotFoundError(f'No checkpoint saved for {args.stage} in {args.checkpoint_dir}')
+        args.write_checkpoint_path.write_text(str(final_path) + '\n', encoding='utf-8')
 
 
 if __name__ == '__main__':

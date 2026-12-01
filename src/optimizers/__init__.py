@@ -5,11 +5,15 @@ import math
 import torch
 from torch.optim.lr_scheduler import LRScheduler
 
+from .cadamw import CAdamW
+
 
 def build_optimizer(model, config):
     name = config.TRAINER.OPTIMIZER.lower()
     lr = config.TRAINER.LR
     parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
+    if name == "cadamw":
+        return CAdamW(parameters, lr=lr, weight_decay=config.TRAINER.CADAMW_DECAY)
     if name == "adam":
         return torch.optim.Adam(parameters, lr=lr, weight_decay=config.TRAINER.ADAM_DECAY)
     if name == "adamw":

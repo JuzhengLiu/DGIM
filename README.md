@@ -1,8 +1,10 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v7**。已在 RTX 5090、Python 3.10、PyTorch 2.7.1+cu128、Lightning 2.2.5 上验证真实教师缓存、两阶段训练、batch 4 断点恢复、权重加载和无界面推理。tmux 测试入口提供短训对照与留出集匹配指标。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v8**。预训练和微调默认使用 CAdamW，单卡 RTX 5090 的默认 batch 为 3。实测环境为 Python 3.10、PyTorch 2.7.1+cu128、Lightning 2.2.5。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
-预训练与微调是**两次手动启动的独立训练**，前者结束后程序退出，不自动启动后者：
+已有教师缓存时，在项目根目录执行 `bash tools/train_both.sh` 即可按顺序完成预训练和微调。脚本使用当前 Python 环境，微调加载本次预训练实际保存的末轮权重。每次运行自动生成新的运行名，并将两阶段的标准输出和错误写入 `paths.log_dir/<运行名>/train.txt`。同一目录内的 `pretrain-checkpoint.txt` 和 `finetune-checkpoint.txt` 记录对应权重的绝对路径。
+
+也可单独手动启动每一阶段。预训练命令如下。
 
 ```bash
 python train.py --stage pretrain
@@ -58,7 +60,7 @@ git switch main
 git pull --ff-only
 ```
 
-固定本版时，依次执行 `git fetch --tags` 和 `git switch --detach v7`。返回最新版用上面的三行。
+固定本版时，依次执行 `git fetch --tags` 和 `git switch --detach v8`。返回最新版用上面的三行。
 
 ## 路径和资源
 
@@ -95,7 +97,9 @@ paths:
 TRAINER:
   RUN_NAME: run01
   MAX_EPOCHS: 25
-  BATCH_SIZE: 4
+  BATCH_SIZE: 3
+  OPTIMIZER: cadamw
+  CADAMW_DECAY: 0.01
   LR: 0.000125
   SAVE_EVERY_N_EPOCHS: 5
   SAVE_LAST: true
@@ -138,6 +142,32 @@ paths:
 
 ## 后续在服务器执行
 
+### 使用已有教师缓存，在 tmux 中串联训练
+
+在已激活 `ljz` 的服务器终端进入项目根目录。首次创建会话时执行下列命令，`pipe-pane` 会将整个窗格的终端输出追加到路径配置指定的日志目录。
+
+```bash
+log_dir=$(python -c 'from src.config.paths import load_paths; print(load_paths()["log_dir"])')
+mkdir -p "$log_dir"
+tmux new-session -d -s xipipei -c "$PWD" \; pipe-pane -t xipipei "cat >> $(printf '%q' "$log_dir/xipipei.txt")"
+tmux attach -t xipipei
+```
+
+已有会话直接执行 `tmux attach -t xipipei`。在会话内启动训练：
+
+```bash
+conda activate ljz
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0 bash tools/train_both.sh
+```
+
+使用 Ctrl+B 再按 D 可退出查看，训练和日志继续。两个阶段可分别修改 `TRAINER.OPTIMIZER` 为 `cadamw`、`adamw` 或 `adam`。CAdamW 按 GeoAlign 的做法，将梯度更新限制在当前梯度与一阶动量方向一致的坐标，并按有效比例归一化。解耦权重衰减仍作用于整个参数张量，默认系数为 0.01。恢复 v7 的 AdamW 断点时，在对应阶段选回 `adamw`，沿用原 batch 和训练设置。
+
+单卡 RTX 5090 实测使用 36 对 512×512 图像、FP32、batch 3。整卡按 0.1 秒采样的两阶段峰值分别为 26.57 GB、26.55 GB，距 30.5 GB 预算至少还有 3.93 GB。每个阶段还会记录 PyTorch 的分配和预留峰值。串联测试将教师引导缩短到头两轮，覆盖训练中途关闭教师的路径。两种优化器分别预训练 3 轮再微调 3 轮，端到端耗时分别为 CAdamW 79 秒、AdamW 66 秒，包含启动和保存权重。
+
+另用同一批 36 对图、相同种子和学习率、相同权重衰减 0.01 单独比较收敛。每轮 12 次参数更新，指标为每轮按图对数加权的平均匹配损失 `train/epoch_loss_match`。预训练使用正式教师调度，CAdamW 的 6 轮损失均略低，两种优化器都在第 36 步首次观测到损失 ≤2.8，第 72 步首次观测到损失 ≤2.6。单独微调从相同的预训练匹配器权重起步，48 步后 CAdamW 为 2.837，AdamW 为 2.712。这组单种子短测尚未显示 CAdamW 能用更少更新步数达到上述阈值。
+
+### 安装环境
+
 RTX 5090 使用支持 `sm_120` 的 PyTorch CUDA 12.8 构建。在 Python 3.10 的 `ljz` 环境中依次安装 PyTorch、DINOv3 教师依赖、DGIM 训练依赖和微调增强包。
 
 ```bash
@@ -175,7 +205,7 @@ python prepare_teacher_cache.py
 python train.py --stage pretrain
 ```
 
-默认实验名`repvit_dino`，batch4，单GPU；从随机参数开始。预训练关闭动态风格和余弦增强，不加载风格生成器。学习率warmup按实际优化步数计算，不再写死每轮1798步。
+默认实验名为 `repvit_dino`，batch 3，单 GPU，从随机参数开始。预训练使用干净图像和已有的教师缓存。学习率 warmup 按实际优化步数计算。
 
 读取`configs/pretrain.yml`。默认输出：`outputs/checkpoints/repvit_dino/pretrain/run01/last.ckpt`。第一阶段结束即退出；`finetune_init_checkpoint`默认指向这里，供随后手动启动的第二阶段使用。
 

@@ -119,8 +119,9 @@ class PL_DGIM(pl.LightningModule):
                         "Use --pretrained to start a new schedule."
                     )
         logger.info(
-            "Stage={} | optimizer steps/epoch={} | teacher={} | LR={}",
-            self.config.TRAINER.STAGE, steps, self.teacher_enabled,
+            "Stage={} | optimizer={} | optimizer steps/epoch={} | teacher={} | LR={}",
+            self.config.TRAINER.STAGE, type(self._lr_scheduler.optimizer).__name__,
+            steps, self.teacher_enabled,
             self._lr_scheduler.get_last_lr()[0],
         )
 
@@ -159,11 +160,16 @@ class PL_DGIM(pl.LightningModule):
         # Maximum epochs may be extended. Stage, optimization, and distillation
         # settings must remain unchanged to preserve the resumed schedule.
         trainer_keys = (
-            "STAGE", "OPTIMIZER", "LR", "ADAM_DECAY",
+            "STAGE", "LR", "ADAM_DECAY",
             "ADAMW_DECAY", "WARMUP_EPOCHS", "WARMUP_RATIO",
             "MILESTONES", "MSLR_GAMMA",
             "GRADIENT_CLIPPING", "SEED",
         )
+        optimizer_name = self.training_config["TRAINER"]["OPTIMIZER"].lower()
+        if saved_trainer["OPTIMIZER"].lower() != optimizer_name:
+            raise ValueError("--resume requires unchanged TRAINER.OPTIMIZER.")
+        if optimizer_name == "cadamw":
+            trainer_keys += ("CADAMW_DECAY",)
         for key in trainer_keys:
             if saved_trainer.get(key) != self.training_config["TRAINER"][key]:
                 raise ValueError(f"--resume requires unchanged TRAINER.{key}.")

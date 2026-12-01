@@ -5,7 +5,7 @@ TRAINER:
   EXP_NAME: null              # 自动命名：repvit_dino；关闭教师后为 repvit
   RUN_NAME: run01             # 新实验改为 run02，防止覆盖上一轮实验
   MAX_EPOCHS: 25
-  BATCH_SIZE: 4               # 每张GPU的batch；修改batch不会自动缩放LR
+  BATCH_SIZE: 3               # 512×512，单张 RTX 5090，FP32
   NUM_WORKERS: 0
   DEVICES: 1
   NUM_NODES: 1
@@ -13,7 +13,8 @@ TRAINER:
   PRECISION: '32-true'        # 可选 16-mixed / bf16-mixed
   ACCUMULATE_GRAD_BATCHES: 1
   LR: 0.0005
-  OPTIMIZER: adamw
+  OPTIMIZER: cadamw           # cadamw / adamw / adam
+  CADAMW_DECAY: 0.01
   ADAMW_DECAY: 0.1
   WARMUP_EPOCHS: 5
   WARMUP_RATIO: 0.1

@@ -59,6 +59,8 @@ def prepare_training(args):
     args.project_paths = paths
 
     args.resume_checkpoint = resolve_path(args.resume) if args.resume else paths[f'{args.stage}_resume_checkpoint']
+    if args.fresh:
+        args.resume_checkpoint = None
     if args.resume_checkpoint:
         if args.pretrained:
             raise ValueError('Use --resume for continuation or --pretrained for initialization, not both.')
