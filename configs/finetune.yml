@@ -4,7 +4,7 @@ TRAINER:
   STAGE: finetune
   EXP_NAME: null
   RUN_NAME: run01
-  MAX_EPOCHS: 25
+  MAX_EPOCHS: 30
   BATCH_SIZE: 3               # 512×512，单张 RTX 5090，FP32
   NUM_WORKERS: 0              # 动态风格生成器与训练模型使用同一设备，保持0
   DEVICES: 1

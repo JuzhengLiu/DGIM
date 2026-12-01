@@ -1,6 +1,25 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v8**。预训练和微调默认使用 CAdamW，单卡 RTX 5090 的默认 batch 为 3。实测环境为 Python 3.10、PyTorch 2.7.1+cu128、Lightning 2.2.5。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v9**。预训练和微调的上限均为 30 轮，默认使用 CAdamW，每张 RTX 5090 的 batch 为 3。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+
+### 对比第 25 轮与第 30 轮预训练权重
+
+已有教师缓存时，在项目目录和已激活的训练环境内执行：
+
+```bash
+bash tools/train_25_30.sh
+```
+
+脚本在物理 GPU 0 上预训练一次，每轮保存归档。第 30 轮完成后，两条微调同时启动，每条分支独立使用一张卡、从头建立优化器。GPU 编号取自 `nvidia-smi`。
+
+| 微调分支 | 加载同一次预训练的权重 | 物理显卡 | 微调上限 |
+|---|---|---|---|
+| `_from25` | `epoch=025-step=….ckpt` | GPU 0 | 30 轮 |
+| `_from30` | `epoch=030-step=….ckpt` | GPU 1 | 30 轮 |
+
+两条微调沿用各自的训练损失早停。终端开头的 `Logs:` 给出本次日志目录，其中 `pretrain.txt`、`finetune_from_25.txt`、`finetune_from_30.txt` 记录各自输出，`train.txt` 汇总整个任务。两条微调权重目录带有对应分支后缀。若预训练中断，可将该次预训练最新 checkpoint 的路径作为脚本的唯一参数继续，继续使用该预训练目录内的归档。
+
+### 单分支串联与分阶段训练
 
 已有教师缓存时，在项目根目录执行 `bash tools/train_both.sh` 即可按顺序完成预训练和微调。脚本使用当前 Python 环境，微调加载本次预训练实际保存的末轮权重。每次运行自动生成新的运行名，并将两阶段的标准输出和错误写入 `paths.log_dir/<运行名>/train.txt`。同一目录内的 `pretrain-checkpoint.txt` 和 `finetune-checkpoint.txt` 记录对应权重的绝对路径。
 
@@ -39,7 +58,7 @@ Stage3/4的28＋2仅拆分连续的30块。卷积使用Kaiming初始化，通道
 
 DINOv3 ConvNeXt-Large保持官方RGB接口与全部预训练参数，输入灰度复制三份并使用官方均值/标准差。离线提取原生第二stage（索引1，384通道），只计算前两个stage；没有ViT第23层、没有CLS注意力蒸馏。教师1/8格点中心8i+3.5通过固定双线性采样对齐学生8i，屏蔽插值越界与补边。教师不进入学生训练前向或最终推理模型。
 
-总损失保留原DGIM的 `0.5 L_coarse + 0.3 L_fine + 0.1 L_sub`，另加有权重的教师特征项。按从1开始的轮次计数，第1–5轮教师权重为`0.01/0.02/0.03/0.04/0.05`，第6–10轮为`0.05/0.04/0.03/0.02/0.01`，第11轮起归零并停止读取缓存。初始最大权重0.05尚未经过实验调优。微调阶段始终关闭教师。预训练25轮含5轮学习率warmup；微调初始LR为1.25e-4，默认最多25轮，并按训练匹配损失早停。这个收敛判断不是论文未公开细节的保证性复现。
+总损失保留原DGIM的 `0.5 L_coarse + 0.3 L_fine + 0.1 L_sub`，另加有权重的教师特征项。按从1开始的轮次计数，第1–5轮教师权重为`0.01/0.02/0.03/0.04/0.05`，第6–10轮为`0.05/0.04/0.03/0.02/0.01`，第11轮起归零并停止读取缓存。初始最大权重0.05尚未经过实验调优。微调阶段始终关闭教师。预训练 30 轮含 5 轮学习率 warmup。微调初始 LR 为 1.25e-4，默认最多 30 轮，并按训练匹配损失早停。
 
 ## 服务器获取与更新
 
@@ -60,7 +79,7 @@ git switch main
 git pull --ff-only
 ```
 
-固定本版时，依次执行 `git fetch --tags` 和 `git switch --detach v8`。返回最新版用上面的三行。
+固定本版时，依次执行 `git fetch --tags` 和 `git switch --detach v9`。返回最新版用上面的三行。
 
 ## 路径和资源
 
@@ -96,7 +115,7 @@ paths:
 ```yaml
 TRAINER:
   RUN_NAME: run01
-  MAX_EPOCHS: 25
+  MAX_EPOCHS: 30
   BATCH_SIZE: 3
   OPTIMIZER: cadamw
   CADAMW_DECAY: 0.01
@@ -157,7 +176,7 @@ tmux attach -t xipipei
 
 ```bash
 conda activate ljz
-CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0 bash tools/train_both.sh
+bash tools/train_25_30.sh
 ```
 
 使用 Ctrl+B 再按 D 可退出查看，训练和日志继续。两个阶段可分别修改 `TRAINER.OPTIMIZER` 为 `cadamw`、`adamw` 或 `adam`。CAdamW 按 GeoAlign 的做法，将梯度更新限制在当前梯度与一阶动量方向一致的坐标，并按有效比例归一化。解耦权重衰减仍作用于整个参数张量，默认系数为 0.01。恢复 v7 的 AdamW 断点时，在对应阶段选回 `adamw`，沿用原 batch 和训练设置。

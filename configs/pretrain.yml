@@ -4,7 +4,7 @@ TRAINER:
   STAGE: pretrain
   EXP_NAME: null              # 自动命名：repvit_dino；关闭教师后为 repvit
   RUN_NAME: run01             # 新实验改为 run02，防止覆盖上一轮实验
-  MAX_EPOCHS: 25
+  MAX_EPOCHS: 30
   BATCH_SIZE: 3               # 512×512，单张 RTX 5090，FP32
   NUM_WORKERS: 0
   DEVICES: 1
