@@ -1,6 +1,6 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v6**。本版修正匹配监督、空候选处理和离线缓存配置。已完成静态审查，训练显存、速度和匹配精度仍待实测。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md) · [v5 静态审查记录](docs/AUDIT_v5.md)
+当前版本 **v7**。新增按 GPU 选择 PyTorch 的分步安装方式，以及在 tmux 中使用真实教师、BIT 数据和两个匹配器完成短训对照的入口。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
 预训练与微调是**两次手动启动的独立训练**，前者结束后程序退出，不自动启动后者：
 
@@ -58,7 +58,7 @@ git switch main
 git pull --ff-only
 ```
 
-需要固定 v6 做对照实验时，依次执行 `git fetch --tags` 和 `git switch --detach v6`。返回最新版用上面的三行。
+固定本版时，依次执行 `git fetch --tags` 和 `git switch --detach v7`。返回最新版用上面的三行。
 
 ## 路径和资源
 
@@ -138,14 +138,24 @@ paths:
 
 ## 后续在服务器执行
 
-下列命令是使用说明，本次没有执行。目标依赖组合为Python3.10、PyTorch2.2.2、Lightning2.2.5，见[requirements.txt](requirements.txt)，没有声称这套组合已安装或通过实测。未来准备环境时：
+RTX 5090 使用支持 `sm_120` 的 PyTorch CUDA 12.8 构建。在 Python 3.10 的 `ljz` 环境中依次安装 PyTorch、DINOv3 教师依赖、DGIM 训练依赖和微调增强包。
 
 ```bash
-pip install -r requirements.txt
-pip install --no-deps -r requirements-augmentation.txt
+conda create -n ljz python=3.10 pip -y
+conda activate ljz
+python -m pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128
+python -m pip install -r requirements-teacher.txt
+python -m pip install -r requirements-dgim.txt
+python -m pip install --no-deps -r requirements-augmentation.txt
 ```
 
-第二步保留原Albumentations1.3.1增强；其依赖已列在第一份清单。使用`--no-deps`是为了避免另装非contrib的OpenCV覆盖`cv2.ximgproc.guidedFilter`，不需要额外安装opencv-python或opencv-python-headless。
+增强包复用 OpenCV contrib 提供的 `cv2.ximgproc.guidedFilter`。仓库自带 DINOv3 ConvNeXt 教师源码。复现旧 PyTorch 2.2.2 环境时仍可使用 [requirements.txt](requirements.txt)。
+
+在项目根目录执行下面命令可单独创建一个带完整日志的小样本 tmux 测试。第二个参数指定物理 GPU 编号。输出包含训练与留出场景、两阶段权重、训练损失、每对图片的正确匹配数、3 像素匹配精度和退出码。需要同时评分作者已训练的 512 权重时，先将 `AUTHOR_CHECKPOINT` 环境变量设为其路径。
+
+```bash
+bash tools/smoke/start_smoke.sh ../DGIM_server_runs 0
+```
 
 ### 1. 生成一次教师缓存
 
@@ -216,7 +226,7 @@ python demo.py --no-show
 - 复用原DGIM注意力、候选筛选和几何监督。原风格网络及其权重保持配套，不擅自改变其内部残差调用行为。
 - v5修复半精度粗匹配掩码溢出、BF16 RoPE类型、半精度亚像素坐标/OpenCV输入、空GT分支、padding监督、增强零分母和Pillow10接口，并删除失效通用增强配置与逐图CUDA缓存清空，详见[静态审查记录](docs/AUDIT_v5.md)。
 - v6 用显式边界判断保留粗网格原点和细窗口左上角的有效监督，细匹配全部低于阈值时返回空结果。亚像素损失在除法前排除投影分母为零的点。四个回归用例覆盖恒等变换、低置信度、无重叠和投影分母为零的情形。[回归用例](tests/test_matching_edges.py)
-- 仅做源码交叉审查、Python语法和YML静态检查。未运行任何模型或测试，因此实际权重加载、融合数值等价、显存、训练稳定性、推理速度和准确率尚未实测。
+- 短训测试的固定预算为每组 16 对图、2 轮预训练、1 轮微调，在另外 4 个场景的 8 对图上按真实单应矩阵评分。完整训练的显存、收敛和论文数据集指标需单独测量。
 - 原仓库没有完整论文指标评测入口；demo的MAGSAC可视化不是定量复现。需要同条件比较原DGIM、新骨干无教师、新骨干加教师，才能判断实验收益。
 
 ## 来源和许可
