@@ -1,0 +1,14 @@
+# 两个任务继承各自的阶段配置，下面的 TRAINER 设置同时应用到两张卡。
+TRAINER:
+  MAX_EPOCHS: 30
+  EARLY_STOP_ENABLED: false
+  BATCH_SIZE: 3
+  SAVE_EVERY_N_EPOCHS: 1
+  SAVE_LAST: true
+
+# 仅应用到 GPU 1 的新预训练。沿用已有教师缓存。
+TEACHER:
+  ENABLED: true
+  WEIGHT: 0.15
+  RAMP_EPOCHS: 5
+  STOP_EPOCH: 10

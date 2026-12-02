@@ -7,6 +7,8 @@ paths:
   model_config: 'configs/dgim_ds.py'
   pretrain_config: 'configs/pretrain.yml'
   finetune_config: 'configs/finetune.yml'
+  parallel_train_config: 'configs/ft9_pre015.yml'
+  finetune_epoch9_checkpoint: 'outputs/checkpoints/repvit_dino/pretrain/run_25_30_20261201_220543_mn2jw3/epoch=009-step=0021681.ckpt'
 
   # 训练数据（单独上传，不放入 GitHub）；下一层应为 scene01 等场景目录
   train_data_root: '../BIT_training_dataset/BIT_multi-modal_datasets_homography_30_rotation'

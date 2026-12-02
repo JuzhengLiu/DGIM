@@ -1,6 +1,18 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v9**。预训练和微调的上限均为 30 轮，默认使用 CAdamW，每张 RTX 5090 的 batch 为 3。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v10**。预训练和微调默认使用 CAdamW，每张 RTX 5090 的 batch 为 3。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+
+### 同时启动第 9 轮权重微调和教师权重 0.15 预训练
+
+在服务器项目目录执行一条命令即可启动：
+
+```bash
+conda run --no-capture-output -n ljz python tools/train_parallel.py
+```
+
+脚本自动创建或复用 tmux 会话 `xipipei`，在独立窗口 `ft9-pre015` 的两个分屏中并行训练。物理 GPU 0 从原实验的预训练第 9 轮权重开始，重新建立优化器，微调 30 轮。物理 GPU 1 随机初始化，使用已有教师缓存，只预训练 30 轮；教师配置为 `ENABLED: true`、`WEIGHT: 0.15`、`RAMP_EPOCHS: 5`、`STOP_EPOCH: 10`。两个任务均关闭早停、每轮保存权重。训练设置在 [configs/ft9_pre015.yml](configs/ft9_pre015.yml)，机器上的第 9 轮权重位置由 `paths.finetune_epoch9_checkpoint` 指定，可在 `configs/paths.local.yml` 覆盖。
+
+查看两个分屏用 `tmux attach -t xipipei:ft9-pre015`；已经在该会话内可用 `tmux select-window -t xipipei:ft9-pre015`。启动时打印的 `Logs` 目录位于 `paths.log_dir/ft9_pre015_…/`，含 `finetune.txt`、`pretrain.txt` 和本次生效的 YAML。各任务结束后写入自己的 `.exit` 退出码，正常完成还会写入 `finetune-checkpoint.txt` 或 `pretrain-checkpoint.txt`。逐轮权重保存在 `paths.checkpoint_dir/<实验名>/<阶段>/<本次运行名>/`。
 
 ### 对比第 25 轮与第 30 轮预训练权重
 
@@ -79,7 +91,7 @@ git switch main
 git pull --ff-only
 ```
 
-固定本版时，依次执行 `git fetch --tags` 和 `git switch --detach v9`。返回最新版用上面的三行。
+固定本版时，依次执行 `git fetch --tags` 和 `git switch --detach v10`。返回最新版用上面的三行。
 
 ## 路径和资源
 
