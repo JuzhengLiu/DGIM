@@ -1,7 +1,7 @@
 # 两组共用网络、优化器、数据与训练日程。GPU 1 仅在预训练时使用缓存教师。
 TRAINER:
   MAX_EPOCHS: 25
-  BATCH_SIZE: 3
+  BATCH_SIZE: 7             # 每张卡每步处理的图像对数，预训练和微调共用
   ACCUMULATE_GRAD_BATCHES: 1
   PRECISION: '32-true'
   NUM_WORKERS: 0

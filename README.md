@@ -1,6 +1,6 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v13**。常规 RepViT 训练及下述两组 RepVGG 对照均使用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v14**。常规 RepViT 训练及下述两组 RepVGG 对照均使用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
 ### 双卡对照：原版 RepVGG 与 RepVGG 加 DINOv3
 
@@ -15,7 +15,9 @@ conda run --no-capture-output -n ljz python tools/train_repvgg_ablation.py
 | 0 | DGIM 定制 RepVGG，随机初始化 | 加载本组预训练第 25 轮，使用冻结风格生成器与余弦映射 |
 | 1 | 相同 RepVGG，第 1–10 轮用缓存的 DINOv3 ConvNeXt-Large 特征辅助训练 | 加载本组预训练第 25 轮，使用相同的微调流程 |
 
-原论文的匹配器在预训练和微调时每批均使用 4 对图像。本次两组对照各用一张卡，两阶段每批均为 3 对 512 × 512 灰度图像，随机种子为 66，使用 CAdamW（权重衰减 0.01）。预训练初始学习率为 0.0005，warmup 5 轮。微调重新建立优化器，初始学习率为 0.000125。教师损失峰值权重为 0.03，前 5 轮递增，第 11 轮起停止读取缓存。原论文使用 AdamW 并微调至收敛，此次对照两阶段均固定 25 轮。训练设置见 [repvgg_ablation.yml](configs/repvgg_ablation.yml)。
+原论文的匹配器在预训练和微调时每批均使用 4 对图像。本次两组对照各用一张卡，两阶段每批均为 7 对 512 × 512 灰度图像，随机种子为 66，使用 CAdamW（权重衰减 0.01）。预训练初始学习率为 0.0005，warmup 5 轮。微调重新建立优化器，初始学习率为 0.000125。教师损失峰值权重为 0.03，前 5 轮递增，第 11 轮起停止读取缓存。原论文使用 AdamW 并微调至收敛，此次对照两阶段均固定 25 轮。调整两张卡的批量只需修改 `TRAINER.BATCH_SIZE`，下次启动时生效。[repvgg_ablation.yml](configs/repvgg_ablation.yml)
+
+两张 RTX 5090 同时以 FP32 训练，每组每阶段短测 32 个更新步。batch 7 时，GPU 0 预训练和微调的整卡采样峰值均为 27.06 GB，GPU 1 分别为 28.14 GB 和 28.09 GB。数值包含桌面等后台占用，以十进制 GB 计。上探 batch 8 时，GPU 1 预训练采样达到 29.24 GB，触发短测的 29 GB 停止线。
 
 查看运行用 `tmux attach -t xipipei:repvgg-ablation`。启动时打印的日志目录含两组的训练配置、`repvgg/train.txt` 与 `repvgg_dino/train.txt`。默认每个阶段保存末轮权重，两组共四份；如需逐轮留权重，在此对照的 YAML 中将 `SAVE_EVERY_N_EPOCHS` 调为 1。
 
