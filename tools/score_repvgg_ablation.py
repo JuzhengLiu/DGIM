@@ -119,7 +119,7 @@ def record_stage(tables, experiment, stage, run_dir, paths, checkpoint, archive,
     prefix = [experiment, stage, epoch]
     active = stage == "pretrain" and teacher["ENABLED"] and teacher["WEIGHT"] > 0
     tables["训练配置"].append(prefix + [
-        train["OPTIMIZER"], train["LR"], train["ADAMW_DECAY"], train["BATCH_SIZE"],
+        train["OPTIMIZER"], train["LR"], train[f"{train['OPTIMIZER'].upper()}_DECAY"], train["BATCH_SIZE"],
         train["ACCUMULATE_GRAD_BATCHES"], train["PRECISION"], train["WARMUP_EPOCHS"],
         ", ".join(map(str, train["MILESTONES"])), train["MSLR_GAMMA"], train["SEED"], active,
         teacher["WEIGHT"] if active else 0, teacher["RAMP_EPOCHS"] if active else None,
