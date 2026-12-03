@@ -8,6 +8,8 @@ paths:
   pretrain_config: 'configs/pretrain.yml'
   finetune_config: 'configs/finetune.yml'
   parallel_train_config: 'configs/ft9_pre015.yml'
+  repvgg_ablation_config: 'configs/repvgg_ablation.yml'
+  ablation_test_zip: '../test_datasets/DGIM_test_datasets.zip'
   finetune_epoch9_checkpoint: 'outputs/checkpoints/repvit_dino/pretrain/run_25_30_20261201_220543_mn2jw3/epoch=009-step=0021681.ckpt'
 
   # 训练数据（单独上传，不放入 GitHub）；下一层应为 scene01 等场景目录

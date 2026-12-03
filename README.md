@@ -1,6 +1,25 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v10**。预训练和微调默认使用 CAdamW，每张 RTX 5090 的 batch 为 3。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v11**。常规 RepViT 训练默认使用 CAdamW。下述 RepVGG 对照有独立配置，两组共用论文的 AdamW 设置。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+
+### 双卡对照：原版 RepVGG 与 RepVGG 加 DINOv3
+
+在项目根目录执行以下命令，脚本会创建或复用 tmux 会话 `xipipei`，并在独立窗口 `repvgg-ablation` 中启动两组训练。
+
+```bash
+conda run --no-capture-output -n ljz python tools/train_repvgg_ablation.py
+```
+
+| 物理 GPU | 预训练 25 轮 | 微调 25 轮 |
+|---|---|---|
+| 0 | DGIM 定制 RepVGG，随机初始化 | 加载本组预训练第 25 轮，使用冻结风格生成器与余弦映射 |
+| 1 | 相同 RepVGG，第 1–10 轮用缓存的 DINOv3 ConvNeXt-Large 特征辅助训练 | 加载本组预训练第 25 轮，使用相同的微调流程 |
+
+两组共用 512 × 512 灰度输入、随机种子 66 和 AdamW（权重衰减 0.1）。预训练初始学习率为 0.0005，warmup 5 轮；微调重新建立优化器，初始学习率为 0.000125。教师损失峰值权重为 0.03，前 5 轮递增，第 11 轮起停止读取缓存。论文的微调运行至收敛，此次对照统一固定 25 轮，关闭早停。训练设置见 [repvgg_ablation.yml](configs/repvgg_ablation.yml)。
+
+查看运行用 `tmux attach -t xipipei:repvgg-ablation`。启动时打印的日志目录含两组的训练配置、`repvgg/train.txt` 与 `repvgg_dino/train.txt`。默认每个阶段保存末轮权重，两组共四份；如需逐轮留权重，在此对照的 YAML 中将 `SAVE_EVERY_N_EPOCHS` 调为 1。
+
+每组微调结束后，脚本在同一批 890 对图像上评测本组的预训练与微调末轮。两组共同写入日志目录下的 **`comparison.xlsx`**，包括 Pre、平均正确点数 NCM、成功率 SR、RMSE、分组结果、逐轮损失和配置。测试 ZIP 位置由 `paths.ablation_test_zip` 管理，服务器已有教师缓存由 `paths.teacher_cache_dir` 指定。匹配评测沿用 5 px 正确阈值和 20 个正确点的成功门槛。
 
 ### 同时启动第 9 轮权重微调和教师权重 0.15 预训练
 
@@ -290,7 +309,7 @@ python demo.py --no-show
 - v5修复半精度粗匹配掩码溢出、BF16 RoPE类型、半精度亚像素坐标/OpenCV输入、空GT分支、padding监督、增强零分母和Pillow10接口，并删除失效通用增强配置与逐图CUDA缓存清空，详见[静态审查记录](docs/AUDIT_v5.md)。
 - v6 用显式边界判断保留粗网格原点和细窗口左上角的有效监督，细匹配全部低于阈值时返回空结果。亚像素损失在除法前排除投影分母为零的点。四个回归用例覆盖恒等变换、低置信度、无重叠和投影分母为零的情形。[回归用例](tests/test_matching_edges.py)
 - 短训测试的固定预算为每组 16 对图、2 轮预训练、1 轮微调，在另外 4 个场景的 8 对图上按真实单应矩阵评分。完整训练的显存、收敛和论文数据集指标需单独测量。
-- 原仓库没有完整论文指标评测入口；demo的MAGSAC可视化不是定量复现。需要同条件比较原DGIM、新骨干无教师、新骨干加教师，才能判断实验收益。
+- 新双卡入口对 RepVGG 的两组末轮权重执行论文指标评测。demo 的 MAGSAC 可视化用于单独查看图像匹配效果。
 
 ## 来源和许可
 

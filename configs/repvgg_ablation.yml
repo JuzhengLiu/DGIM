@@ -1,0 +1,35 @@
+# 两组共用网络、优化器、数据与训练日程。GPU 1 仅在预训练时使用缓存教师。
+TRAINER:
+  MAX_EPOCHS: 25
+  BATCH_SIZE: 4
+  ACCUMULATE_GRAD_BATCHES: 1
+  PRECISION: '32-true'
+  NUM_WORKERS: 0
+  ACCELERATOR: gpu
+  DEVICES: 1
+  NUM_NODES: 1
+  SEED: 66
+  OPTIMIZER: adamw
+  ADAMW_DECAY: 0.1
+  WARMUP_RATIO: 0.1
+  MSLR_GAMMA: 0.5
+  GRADIENT_CLIPPING: 0.5
+  EARLY_STOP_ENABLED: false
+  SAVE_EVERY_N_EPOCHS: 25   # 默认每阶段只保留末轮；设为 1 可保留逐轮权重
+  SAVE_LAST: false           # 无需再写一份 last.ckpt
+
+pretrain:
+  LR: 0.0005
+  WARMUP_EPOCHS: 5
+  MILESTONES: [13, 17, 21, 23]
+
+finetune:
+  LR: 0.000125
+  WARMUP_EPOCHS: 0
+  MILESTONES: [5, 8, 11, 13]
+
+TEACHER:
+  ENABLED: true
+  WEIGHT: 0.03
+  RAMP_EPOCHS: 5
+  STOP_EPOCH: 10
