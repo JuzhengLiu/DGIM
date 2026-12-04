@@ -10,7 +10,7 @@ screen: {pretrain: 10, finetune: 4}
 deep: {pretrain: 18, finetune: 8}
 finalists: 2
 trainer:
-  BATCH_SIZE: 7
+  BATCH_SIZE: 8
   PRECISION: '32-true'
   OPTIMIZER: cadamw
   CADAMW_DECAY: 0.01

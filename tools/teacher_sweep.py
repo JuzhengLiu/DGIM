@@ -20,6 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from src.config.paths import load_paths
 from src.datasets.bit_pairs import enumerate_training_pairs
+from tools.epoch_workbook import publish_epoch_workbook
 from tools.score_training_epochs import digest
 from tools.teacher_sweep_results import metrics_path, report, select
 
@@ -104,6 +105,7 @@ class Sweep:
         self.deadline = self.state["started"] + settings["hours"] * 3600
         self.draining = False
         self.save()
+        publish_epoch_workbook(self.root)
 
     def save(self):
         write_yaml(self.root / "state.yml", self.state)
@@ -197,10 +199,12 @@ class Sweep:
         self.log(f"{arm.name} {stage} e{epoch}: Pre {metrics['pre']:.3%}, NCM {metrics['ncm']:.1f}")
         return metrics
 
-    def attempt_score(self, arm, stage, checkpoint, epoch):
+    def attempt_score(self, arm, stage, checkpoint, epoch, *, publish=True):
         pending = self.state.setdefault("unscored", {})
         try:
             metrics = self.score(arm, stage, checkpoint, epoch)
+            if publish:
+                publish_epoch_workbook(self.root, required=arm / "metrics" / f"{stage}-e{epoch:03d}.json")
         except TimeoutError:
             raise
         except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as exc:
@@ -222,7 +226,8 @@ class Sweep:
                 ckpts = Path(self.paths["checkpoint_dir"]) / arm.name / stage / self.root.name
                 for ckpt in sorted(ckpts.glob("epoch=*-step=*.ckpt")):
                     epoch = int(ckpt.name.split("-")[0].split("=")[1])
-                    self.attempt_score(arm, stage, ckpt, epoch)
+                    self.attempt_score(arm, stage, ckpt, epoch, publish=False)
+        publish_epoch_workbook(self.root)
         report(self.root, self.config)
         if self.state.get("unscored"):
             raise RuntimeError("Some checkpoints could not be scored; see state.yml and the corresponding eval.txt")
@@ -247,26 +252,31 @@ class Sweep:
         write_yaml(cfg, config)
         ckpts = Path(self.paths["checkpoint_dir"]) / arm_name / stage / self.root.name
         available = archives(ckpts)
-        if len(available) < end:
-            cmd = ["train.py", "--config", cfg, "--stage", stage, "--paths", self.root / "paths.yml",
-                   "--gpu-headroom-gb", str(self.config["gpu_headroom_gb"])]
-            if available:
-                cmd += ["--resume", available[max(available)]]
-            else:
-                cmd += ["--fresh"]
-                if init is not None:
-                    cmd += ["--pretrained", init]
-            left = end - len(available)
-            self.log(f"{arm_name}: {stage} epochs {len(available) + 1}..{end}")
-            score_time = self.state["timings"].get("score")
-            scoring_reserve = (score_time["seconds"] / score_time["epochs"] * left * 1.15
-                               if score_time else 0)
-            seconds = self.execute(cmd, arm / f"{stage}.txt", scoring_reserve)
-            self.record_time(stage, seconds, left)
-            available = archives(ckpts)
-        metrics = None
         for epoch in range(1, end + 1):
+            if epoch not in available:
+                cmd = ["train.py", "--config", cfg, "--stage", stage, "--paths", self.root / "paths.yml",
+                       "--gpu-headroom-gb", str(self.config["gpu_headroom_gb"]),
+                       "--stop-after-epoch", str(epoch)]
+                if epoch > 1:
+                    cmd += ["--resume", available[epoch - 1]]
+                else:
+                    cmd += ["--fresh"]
+                    if init is not None:
+                        cmd += ["--pretrained", init]
+                self.log(f"{arm_name}: {stage} epoch {epoch}/{end}")
+                score_time = self.state["timings"].get("score")
+                reserve = (score_time["seconds"] / score_time["epochs"] * 1.15 if score_time else 0)
+                seconds = self.execute(cmd, arm / f"{stage}.txt", reserve)
+                available = archives(ckpts)
+                if max(available, default=0) != epoch:
+                    raise ValueError(f"{arm_name}/{stage} did not stop at requested archive {epoch}")
+                self.record_time(stage, seconds, 1)
             metrics = self.attempt_score(arm, stage, available[epoch], epoch)
+            if metrics is None:
+                # A checkpoint can survive a transient scorer or workbook write failure.
+                metrics = self.attempt_score(arm, stage, available[epoch], epoch)
+            if metrics is None:
+                raise ValueError(f"Missing published {arm_name}/{stage} result for epoch {epoch}")
         report(self.root, self.config)
         return available[end], metrics
 

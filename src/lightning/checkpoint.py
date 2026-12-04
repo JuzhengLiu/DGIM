@@ -1,9 +1,40 @@
 """Epoch-boundary snapshots for each separately launched training stage."""
 
 from pathlib import Path
+import random
 
+import numpy as np
 import torch
-from pytorch_lightning.callbacks import ModelCheckpoint
+from pytorch_lightning.callbacks import Callback, ModelCheckpoint
+
+
+class StopAfterEpoch(Callback):
+    """Yield one completed epoch to the evaluator while retaining the stage schedule."""
+
+    def __init__(self, completed_epochs):
+        self.completed_epochs = completed_epochs
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        if trainer.current_epoch + 1 >= self.completed_epochs:
+            trainer.should_stop = True
+
+    def state_dict(self):
+        name, keys, position, cached, value = np.random.get_state()
+        # Store NumPy's keys as plain integers for PyTorch's weights-only loader.
+        return {
+            "python": random.getstate(),
+            "numpy": (name, keys.tolist(), position, cached, value),
+            "torch": torch.get_rng_state(),
+            "cuda": torch.cuda.get_rng_state() if torch.cuda.is_initialized() else None,
+        }
+
+    def load_state_dict(self, state_dict):
+        name, keys, position, cached, value = state_dict["numpy"]
+        random.setstate(state_dict["python"])
+        np.random.set_state((name, np.array(keys, dtype=np.uint32), position, cached, value))
+        torch.set_rng_state(state_dict["torch"].cpu())
+        if state_dict["cuda"] is not None and torch.cuda.is_available():
+            torch.cuda.set_rng_state(state_dict["cuda"].cpu())
 
 
 class StageCheckpoint(ModelCheckpoint):

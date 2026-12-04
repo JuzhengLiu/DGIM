@@ -1,6 +1,17 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v16**。常规 RepViT 训练及下述两组 RepVGG 对照均使用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v17**。常规 RepViT 训练及下述两组 RepVGG 对照均使用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+
+### 双卡训练与逐轮同卡评测
+
+在服务器的仓库目录，用 `ljz` 环境分别运行以下两条命令。将最后的目录替换为各自的实验目录。同目录重启会接续已有的实验，改变批量时使用新目录。
+
+```bash
+python tools/teacher_sweep.py --run-dir /path/to/sweep_batch8
+python tools/train_repvit_control.py --run-dir /path/to/repvit_batch3
+```
+
+第一条在物理 GPU 0 上串行运行 RepVGG 教师对照，训练 batch 8。第二条在物理 GPU 1 上用全量 BIT 图对训练无教师 RepViT，batch 3，预训练 25 轮，接着从第 25 轮权重开始微调 25 轮。每张卡在预训练和微调阶段都逐轮保存 checkpoint，释放训练显存后在本卡用 FP16 测完整的 890 对图像，更新运行目录中的 `epoch_metrics.xlsx`，再进入下一轮。表中记录 Pre、NCM、成功图对数、SR、RMSE、数据分组与权重来源。[GPU 0 配置](configs/teacher_sweep.yml) · [GPU 1 配置](configs/repvit_control.yml)
 
 ### 双卡对照：原版 RepVGG 与 RepVGG 加 DINOv3
 
@@ -33,7 +44,7 @@ python tools/queue_teacher_experiments.py --after-run RUN --run-dir QUEUE
 
 队列持续发现旧实验的已存权重，并在物理 GPU 0 用 FP16 每次推理一对图像。每份完整结果含 890 对的全集与分组指标，位于 `QUEUE/epoch_scores/`。提早停止卡 1 需要至少两个已评测的共同微调轮次。其中严格多数以及教师组最新已存轮次都须出现 Pre 下降至少 5 个百分点、NCM 下降至少 10%。触发后用卡 1 训练全量无教师 RepViT，batch 3，预训练和微调各 25 轮。启动时加 `--control-after-finish` 可让卡 1 在原任务自然结束后也执行这组对照。
 
-卡 0 确认当前无教师 RepVGG 正常完成后，先训练同子集的无教师基线，再串行比较五种目标。所有组使用固定的 2,409 / 7,227 个 BIT 图对、batch 7、FP32 和 CAdamW，复用原有的 DINOv3 ConvNeXt-Large 第 2 个尺度的缓存。筛选日程为 10 轮预训练和 4 轮微调。用预训练第 10 轮在 Expanded MRSI 600 对上的 Pre、NCM、SR、RMSE 选候选，用另外 290 对单独核验。预算允许时，将对照和候选预训练延长至 18 轮，再从第 18 轮起点微调 8 轮，并用其他随机种子成对复验。[队列配置](configs/teacher_sweep.yml)
+卡 0 确认当前无教师 RepVGG 正常完成后，先训练同子集的无教师基线，再串行比较五种目标。所有新组使用固定的 2,409 / 7,227 个 BIT 图对、batch 8、FP32 和 CAdamW，复用原有的 DINOv3 ConvNeXt-Large 第 2 个尺度的缓存。筛选日程为 10 轮预训练和 4 轮微调。用预训练第 10 轮在 Expanded MRSI 600 对上的 Pre、NCM、SR、RMSE 选候选，用另外 290 对单独核验。预算允许时，将对照和候选预训练延长至 18 轮，再从第 18 轮起点微调 8 轮，并用其他随机种子成对复验。[队列配置](configs/teacher_sweep.yml)
 
 机时从卡 0 开始子集实验时计。队列根据实测耗时分配 48–72 小时预算，异常实验单独记录，停止新训练后会补评已保存的权重。每个实验的逐轮 JSON 在 `metrics/`，当前对照表在 sweep 目录的 `comparison.csv`，四项均优的核验结果在 `comparison.txt`。用 `tmux attach -t xipipei:teacher-search` 查看状态，详细进度见 `QUEUE/sweep.log`。
 

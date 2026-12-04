@@ -1,0 +1,130 @@
+"""Publish the completed per-epoch test results of one training run as Excel."""
+
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from filelock import FileLock
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+
+IDENTITY = ("实验", "阶段", "轮次")
+METRICS = ("图像对数", "Pre", "NCM", "成功图对数", "SR", "RMSE (px)")
+STAGES = {"pretrain": "预训练", "finetune": "微调"}
+_published = {}
+
+
+def _sheet(book, name, headers, widths):
+    sheet = book.create_sheet(name)
+    sheet.append(headers)
+    for col, width in enumerate(widths, 1):
+        cell = sheet.cell(1, col)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="254966")
+        sheet.column_dimensions[get_column_letter(col)].width = width
+    sheet.freeze_panes = "D2"
+    return sheet
+
+
+def _signature(path):
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _save(book, target):
+    # Replacing the file on the same filesystem lets Linux readers finish on
+    # their open inode while new readers see the complete, updated workbook.
+    with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".xlsx", delete=False) as temp:
+        staged = Path(temp.name)
+    try:
+        book.save(staged)
+        os.replace(staged, target)
+    finally:
+        book.close()
+        staged.unlink(missing_ok=True)
+
+
+def _rows(record):
+    stage, epoch = record["stage"], record["epoch"]
+    prefix = (record["arm"], STAGES[stage], epoch)
+    values = record["groups"]["ALL/ALL"]
+    if len(values) != len(METRICS) or values[0] != 890:
+        raise ValueError("Expected six aggregate metrics on all 890 test pairs")
+    summary = (*prefix, *values, record.get("process_peak_GB"))
+    details = []
+    for label, values in sorted(record["groups"].items()):
+        if label != "ALL/ALL":
+            subset, group = label.split("/", 1)
+            details.append((*prefix, subset, group, *values))
+    teacher = record["teacher"]
+    enabled = stage == "pretrain" and teacher["ENABLED"]
+    config = (*prefix, record["run"], record["batch"], record["optimizer"],
+              teacher.get("MODE", "pointwise_cosine") if enabled else "关闭",
+              teacher["WEIGHT"] if enabled else 0,
+              teacher.get("RAMP_EPOCHS") if enabled else None,
+              teacher.get("STOP_EPOCH") if enabled else None,
+              record.get("parent"), record["checkpoint"], record.get("checkpoint_sha256"),
+              record["zip_sha256"], record.get("device"))
+    return (record["arm"], stage != "pretrain", epoch), summary, details, config
+
+
+def publish_epoch_workbook(root, required=None):
+    """Rebuild from immutable score JSONs. Repeated calls never append duplicate rows."""
+    root = Path(root).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / "epoch_metrics.xlsx"
+    with FileLock(str(target) + ".lock"):
+        sources = sorted((*root.glob("*/metrics/*.json"), *root.glob("scores/*/*.json")))
+        expected = Path(required).resolve() if required is not None else None
+        if expected is not None and expected not in sources:
+            raise FileNotFoundError(f"Current epoch score missing from {root}: {expected}")
+        signature = tuple((p, _signature(p)) for p in sources)
+        if target.is_file() and _published.get(target) == (signature, _signature(target)):
+            return target
+
+        records, errors = [], {}
+        for path in sources:
+            try:
+                records.append(_rows(json.loads(path.read_text(encoding="utf-8"))))
+            except (ValueError, KeyError, TypeError, IndexError) as exc:
+                errors[path] = str(exc)
+        records.sort(key=lambda row: row[0])
+        book = Workbook()
+        book.remove(book.active)
+        all_rows = _sheet(book, "逐轮结果", (*IDENTITY, *METRICS, "推理峰值显存 (GB)"),
+                          (30, 12, 10, 14, 13, 15, 14, 13, 14, 22))
+        groups = _sheet(book, "分组评测", (*IDENTITY, "数据集", "场景或模态", *METRICS),
+                        (30, 12, 10, 28, 30, 14, 13, 15, 14, 13, 14))
+        configs = _sheet(book, "训练与权重", (*IDENTITY, "运行名", "Batch", "优化器", "教师目标",
+                         "教师权重上限", "Ramp 轮数", "Stop (0-based)", "初始化权重", "被测权重",
+                         "权重 SHA-256", "测试集 SHA-256", "推理 GPU"),
+                         (30, 12, 10, 42, 10, 14, 25, 16, 14, 18, 55, 55, 68, 68, 48))
+        for _, summary, details, config in records:
+            all_rows.append(summary)
+            for detail in details:
+                groups.append(detail)
+            configs.append(config)
+        if errors:
+            skipped = _sheet(book, "评测文件异常", ("评分文件", "错误信息"), (58, 66))
+            skipped.freeze_panes = "A2"
+            for path, error in errors.items():
+                skipped.append((str(path.relative_to(root)), error))
+        formats = {"Pre": "0.00%", "NCM": "#,##0.00", "SR": "0.00%", "RMSE (px)": "0.000",
+                   "推理峰值显存 (GB)": "0.00"}
+        for sheet in book:
+            sheet.auto_filter.ref = sheet.dimensions
+            for header in sheet[1]:
+                if header.value in formats:
+                    for index in range(2, sheet.max_row + 1):
+                        sheet.cell(index, header.column).number_format = formats[header.value]
+        _save(book, target)
+        if errors:
+            _published.pop(target, None)
+            if expected in errors:
+                raise ValueError(f"Could not publish {expected}: {errors[expected]}")
+        else:
+            _published[target] = (signature, _signature(target))
+        return target

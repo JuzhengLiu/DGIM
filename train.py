@@ -11,7 +11,7 @@ from pytorch_lightning.loggers import TensorBoardLogger
 from pytorch_lightning.strategies import DDPStrategy
 
 from src.config.training import prepare_training
-from src.lightning.checkpoint import StageCheckpoint
+from src.lightning.checkpoint import StageCheckpoint, StopAfterEpoch
 from src.lightning.data import MultiSceneDataModule
 from src.lightning.lightning_dgim import PL_DGIM
 
@@ -31,6 +31,8 @@ def parse_args():
     parser.add_argument('--batch-size', '--batch_size', dest='batch_size', type=int, default=None)
     parser.add_argument('--num-workers', '--num_workers', dest='num_workers', type=int, default=None)
     parser.add_argument('--epochs', type=int, default=None)
+    parser.add_argument('--stop-after-epoch', type=int, metavar='N',
+                        help='finish this invocation after epoch N (1-based); retain the full stage schedule')
     parser.add_argument('--devices', type=int, default=None)
     parser.add_argument('--num-nodes', type=int, default=None)
     parser.add_argument('--accelerator', choices=('gpu', 'cpu', 'auto'), default=None)
@@ -76,6 +78,12 @@ def main():
         default_hp_metric=False,
     )
     callbacks = [LearningRateMonitor(logging_interval='step')]
+    if args.stop_after_epoch is not None:
+        if not 1 <= args.stop_after_epoch <= args.epochs:
+            raise ValueError('--stop-after-epoch must be within the configured stage.')
+        if args.devices * args.num_nodes != 1 or args.disable_ckpt:
+            raise ValueError('Epoch hand-over requires one device and checkpoint saving.')
+        callbacks.append(StopAfterEpoch(args.stop_after_epoch))
     if config.TRAINER.EARLY_STOP_ENABLED:
         callbacks.append(EarlyStopping(
             monitor='train/epoch_loss_match', mode='min',

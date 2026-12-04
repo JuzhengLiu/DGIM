@@ -1,4 +1,4 @@
-"""Score saved DGIM training epochs on physical GPU 0 and compare paired finetunes."""
+"""Score saved DGIM training epochs on a selected physical GPU and compare paired finetunes."""
 
 import argparse
 from collections import Counter
@@ -70,21 +70,21 @@ def metadata(path):
                 checkpoint_mtime_ns=path.stat().st_mtime_ns)
 
 
-def query_card(query):
+def query_card(query, gpu=0):
     result = subprocess.check_output(
-        ["nvidia-smi", "-i", "0", query, "--format=csv,noheader,nounits"], text=True)
+        ["nvidia-smi", "-i", str(gpu), query, "--format=csv,noheader,nounits"], text=True)
     return result.strip()
 
 
-def available_bytes():
-    return int(query_card("--query-gpu=memory.free")) * 2 ** 20
+def available_bytes(gpu=0):
+    return int(query_card("--query-gpu=memory.free", gpu)) * 2 ** 20
 
 
-def gpu_processes():
+def gpu_processes(gpu=0):
     """Return process memory and whether an older independently launched scorer has priority."""
     processes = {}
     prior_scorer = False
-    for line in query_card("--query-compute-apps=pid,used_memory").splitlines():
+    for line in query_card("--query-compute-apps=pid,used_memory", gpu).splitlines():
         pid, memory = (x.strip() for x in line.split(","))
         if not pid.isdigit():
             continue
@@ -124,20 +124,20 @@ def worker(checkpoint, archive, output):
                              torch_allocated_GB=torch.cuda.max_memory_allocated()/1e9))
 
 
-def supervised(checkpoint, archive):
+def supervised(checkpoint, archive, gpu=0):
     from filelock import FileLock
-    uuid = query_card("--query-gpu=uuid")
+    uuid = query_card("--query-gpu=uuid", gpu)
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": uuid, "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
            "DGIM_SCORE_PARENT": str(os.getpid())}
-    gpu_lock = FileLock(str(Path(tempfile.gettempdir()) / "dgim-epoch-score-gpu0.lock"))
+    gpu_lock = FileLock(str(Path(tempfile.gettempdir()) / f"dgim-epoch-score-gpu{gpu}.lock"))
     with tempfile.TemporaryDirectory(prefix="dgim-epoch-score-") as temp:
         result = Path(temp) / "worker.json"
         while True:
             # Historical batch-one FP16 inference peaked at 2.39 GB for RepVGG.
-            while available_bytes() < 3.55e9 or gpu_processes()[1]:
+            while available_bytes(gpu) < 3.55e9 or gpu_processes(gpu)[1]:
                 time.sleep(5)
             with gpu_lock:
-                if available_bytes() < 3.55e9 or gpu_processes()[1]:
+                if available_bytes(gpu) < 3.55e9 or gpu_processes(gpu)[1]:
                     continue
                 proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--worker",
                                          "--checkpoint", str(checkpoint), "--test-zip", str(archive),
@@ -146,8 +146,8 @@ def supervised(checkpoint, archive):
                 paused = False
                 try:
                     while proc.poll() is None:
-                        free = available_bytes()
-                        processes, prior_scorer = gpu_processes()
+                        free = available_bytes(gpu)
+                        processes, prior_scorer = gpu_processes(gpu)
                         peak = max(peak, processes.get(proc.pid, 0))
                         if peak > 2.75e9:
                             raise MemoryError(f"Checkpoint exceeded the 2.75 GB process budget: {checkpoint}")
@@ -160,16 +160,16 @@ def supervised(checkpoint, archive):
                         proc.terminate()
                     code = proc.wait()
             if paused:
-                print("Paused inference to preserve headroom on physical GPU 0", flush=True)
+                print(f"Paused inference to preserve headroom on physical GPU {gpu}", flush=True)
                 time.sleep(10)
                 continue
             if code:
                 raise subprocess.CalledProcessError(code, proc.args)
-            return {**json.loads(result.read_text()), "device":uuid, "process_peak_GB":peak/1e9}
+            return {**json.loads(result.read_text()), "device":uuid, "physical_gpu":gpu, "process_peak_GB":peak/1e9}
 
 
-def score_one(checkpoint, archive, output, test_sha=None):
-    """Return a complete numeric record. Independent invocations share one GPU 0 lock."""
+def score_one(checkpoint, archive, output, test_sha=None, gpu=0):
+    """Return a complete numeric record. Independent invocations serialize on each card."""
     from filelock import FileLock
     archive, checkpoint, output = map(Path, (archive, checkpoint, output))
     test_sha = test_sha or archive_digest(archive)
@@ -181,11 +181,12 @@ def score_one(checkpoint, archive, output, test_sha=None):
                 prior = json.loads(output.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 prior = {}
-            if (prior.get("zip_sha256") == test_sha and prior.get("metrics", {}).get("pairs") == 890
+            if (prior.get("physical_gpu", 0) == gpu and prior.get("zip_sha256") == test_sha
+                    and prior.get("metrics", {}).get("pairs") == 890
                     and all(prior.get(k) == info[k] for k in ("checkpoint","checkpoint_size","checkpoint_mtime_ns"))):
                 return prior
         weight_sha = digest(checkpoint)
-        result = supervised(checkpoint, archive)
+        result = supervised(checkpoint, archive, gpu)
         if (checkpoint.stat().st_size, checkpoint.stat().st_mtime_ns) != (
                 info["checkpoint_size"], info["checkpoint_mtime_ns"]):
             raise RuntimeError(f"Checkpoint changed during evaluation: {checkpoint}")
@@ -367,6 +368,7 @@ def main():
     mode.add_argument("--checkpoint", type=Path, help="One saved training checkpoint")
     mode.add_argument("--run-dir", type=Path, help="Training log directory for the run to enumerate")
     parser.add_argument("--output", type=Path, help="Single-checkpoint JSON result")
+    parser.add_argument("--gpu", type=int, default=0, help="Physical GPU index for single-checkpoint scoring")
     parser.add_argument("--test-zip", type=Path)
     parser.add_argument("--paths", type=Path)
     parser.add_argument("--output-dir", type=Path, help="Run inventory, result files and decision")
@@ -378,6 +380,8 @@ def main():
     parser.add_argument("--inventory-only", action="store_true", help="Discover and import completed scores without GPU inference")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.gpu < 0 or (args.run_dir and args.gpu != 0):
+        parser.error("--gpu requires a nonnegative index; --run-dir uses physical GPU 0")
     if args.run_dir:
         sweep(args)
     elif not args.output:
@@ -387,7 +391,7 @@ def main():
     else:
         from src.config.paths import load_paths
         archive = args.test_zip or Path(load_paths(args.paths)["ablation_test_zip"])
-        score_one(args.checkpoint.resolve(),archive,args.output)
+        score_one(args.checkpoint.resolve(),archive,args.output,gpu=args.gpu)
 
 
 if __name__ == "__main__":
