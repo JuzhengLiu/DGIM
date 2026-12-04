@@ -15,7 +15,7 @@ TRAINER:
   MSLR_GAMMA: 0.5
   GRADIENT_CLIPPING: 0.5
   EARLY_STOP_ENABLED: false
-  SAVE_EVERY_N_EPOCHS: 25   # 默认每阶段只保留末轮；设为 1 可保留逐轮权重
+  SAVE_EVERY_N_EPOCHS: 1    # 逐轮保存，便于同轮对比
   SAVE_LAST: false           # 无需再写一份 last.ckpt
 
 pretrain:

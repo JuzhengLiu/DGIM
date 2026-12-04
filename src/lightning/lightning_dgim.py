@@ -11,7 +11,7 @@ from torch import nn
 from src.dgim import DGIM
 from src.dgim.utils.supervision import compute_supervision_coarse, compute_supervision_fine
 from src.losses.dgim_loss import DGIMLoss
-from src.losses.teacher_loss import masked_cosine_feature_loss, teacher_weight
+from src.losses.teacher_loss import TEACHER_MODES, distillation_loss, teacher_weight
 from src.optimizers import build_optimizer, build_scheduler, optimizer_steps_per_epoch
 
 
@@ -48,6 +48,8 @@ class PL_DGIM(pl.LightningModule):
         # the student's raw /8 features to the fixed cached teacher dimension.
         self.teacher_projection = None
         if self.teacher_enabled:
+            if config.TEACHER.MODE not in TEACHER_MODES:
+                raise ValueError(f"Unknown TEACHER.MODE {config.TEACHER.MODE}; choose one of {TEACHER_MODES}.")
             self.teacher_projection = nn.Conv2d(
                 config.DGIM.COARSE.D_MODEL, config.TEACHER.DIM, kernel_size=1, bias=False
             )
@@ -155,7 +157,11 @@ class PL_DGIM(pl.LightningModule):
                 "--pretrained in a new run. Full resume requires training metadata from v5 or later."
             )
         for section in ("DGIM", "TEACHER"):
-            if saved.get(section) != self.training_config[section]:
+            settings = saved.get(section, {})
+            if section == "TEACHER":
+                # Before the mode field was introduced every run used pointwise cosine.
+                settings = {"MODE": "pointwise_cosine", **settings}
+            if settings != self.training_config[section]:
                 raise ValueError(f"--resume requires the same {section} configuration as the checkpoint.")
         # Maximum epochs may be extended. Stage, optimization, and distillation
         # settings must remain unchanged to preserve the resumed schedule.
@@ -222,20 +228,7 @@ class PL_DGIM(pl.LightningModule):
         matching_loss = batch["loss"]
         feature_loss = matching_loss.new_zeros(())
         if weight > 0:
-            losses = []
-            for view in (0, 1):
-                feature_key = f"teacher_feature{view}"
-                mask_key = f"teacher_mask{view}"
-                if feature_key not in batch or mask_key not in batch:
-                    raise ValueError(
-                        "Teacher supervision is active but cached features are absent. "
-                        "Prepare the teacher cache, or start a separate --no-teacher run."
-                    )
-                prediction = self.teacher_projection(batch[f"backbone_c{view}"])
-                losses.append(masked_cosine_feature_loss(
-                    prediction, batch[feature_key], batch[mask_key]
-                ))
-            feature_loss = 0.5 * (losses[0] + losses[1])
+            feature_loss = distillation_loss(self.config.TEACHER.MODE, self.teacher_projection, batch)
         total_loss = matching_loss + weight * feature_loss
         batch_size = batch["image0"].shape[0]
         metrics = {

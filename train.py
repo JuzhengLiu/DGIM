@@ -35,6 +35,8 @@ def parse_args():
     parser.add_argument('--num-nodes', type=int, default=None)
     parser.add_argument('--accelerator', choices=('gpu', 'cpu', 'auto'), default=None)
     parser.add_argument('--precision', choices=('32-true', '16-mixed', 'bf16-mixed'), default=None)
+    parser.add_argument('--gpu-headroom-gb', type=float,
+                        help='single GPU: leave this many decimal GB for other work')
     parser.add_argument('--accumulate-grad-batches', type=int, default=None)
     parser.add_argument('--save-every-n-epochs', type=int, default=None)
     parser.add_argument('--pretrained', '--ckpt_path', dest='pretrained', default=None,
@@ -54,6 +56,18 @@ def parse_args():
 def main():
     args = parse_args()
     config, paths = prepare_training(args)
+    if args.gpu_headroom_gb is not None:
+        if args.gpu_headroom_gb <= 0 or args.accelerator != 'gpu' or args.devices != 1:
+            raise ValueError('--gpu-headroom-gb requires a positive reserve and one GPU.')
+        free, _ = torch.cuda.mem_get_info(0)
+        total = torch.cuda.get_device_properties(0).total_memory
+        # Contexts and library workspaces can allocate outside PyTorch's allocator.
+        limit = free - (args.gpu_headroom_gb + 1.0) * 1e9
+        if limit <= 0:
+            raise RuntimeError('Insufficient GPU memory for the configured free-space reserve.')
+        torch.cuda.set_per_process_memory_fraction(min(limit / total, 1.0), 0)
+        logger.info('CUDA allocator limit {:.2f} GB, requested headroom {:.2f} GB',
+                    limit / 1e9, args.gpu_headroom_gb)
     pl.seed_everything(config.TRAINER.SEED, workers=True)
     model = PL_DGIM(config, pretrained_ckpt=args.pretrained_checkpoint)
     data_module = MultiSceneDataModule(args, config)

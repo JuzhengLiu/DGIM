@@ -1,6 +1,6 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v15**。常规 RepViT 训练及下述两组 RepVGG 对照均使用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v16**。常规 RepViT 训练及下述两组 RepVGG 对照均使用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
 ### 双卡对照：原版 RepVGG 与 RepVGG 加 DINOv3
 
@@ -19,9 +19,23 @@ conda run --no-capture-output -n ljz python tools/train_repvgg_ablation.py
 
 两张 RTX 5090 同时以 FP32 训练，每组每阶段短测 32 个更新步。batch 7 时，GPU 0 预训练和微调的整卡采样峰值均为 27.06 GB，GPU 1 分别为 28.14 GB 和 28.09 GB。数值包含桌面等后台占用，以十进制 GB 计。上探 batch 8 时，GPU 1 预训练采样达到 29.24 GB，触发短测的 29 GB 停止线。
 
-查看运行用 `tmux attach -t xipipei:repvgg-ablation`。启动时打印的日志目录含两组的训练配置、`repvgg/train.txt` 与 `repvgg_dino/train.txt`。默认每个阶段保存末轮权重，两组共四份；如需逐轮留权重，在此对照的 YAML 中将 `SAVE_EVERY_N_EPOCHS` 调为 1。
+查看运行用 `tmux attach -t xipipei:repvgg-ablation`。启动时打印的日志目录含两组的训练配置、`repvgg/train.txt` 与 `repvgg_dino/train.txt`。从 v16 起，新启动的对照每轮保存权重。已启动的训练按各自运行目录中的 YAML 快照保存。
 
 每组微调结束后，脚本在同一批 890 对图像上评测本组的预训练与微调末轮。两组共同写入日志目录下的 **`comparison.xlsx`**，包括 Pre、平均正确点数 NCM、成功率 SR、RMSE、分组结果、逐轮损失和配置。测试 ZIP 位置由 `paths.ablation_test_zip` 管理，服务器已有教师缓存由 `paths.teacher_cache_dir` 指定。匹配评测沿用 5 px 正确阈值和 20 个正确点的成功门槛。
+
+### 基线结束后比较 DINOv3 教师引导
+
+在服务器的仓库目录执行，用现有双卡实验的实际日志路径替换 `RUN`，用新目录替换 `QUEUE`。命令会在 `xipipei:teacher-search` 启动后台队列。
+
+```bash
+python tools/queue_teacher_experiments.py --after-run RUN --run-dir QUEUE
+```
+
+队列持续发现旧实验的已存权重，并在物理 GPU 0 用 FP16 每次推理一对图像。每份完整结果含 890 对的全集与分组指标，位于 `QUEUE/epoch_scores/`。提早停止卡 1 需要至少两个已评测的共同微调轮次。其中严格多数以及教师组最新已存轮次都须出现 Pre 下降至少 5 个百分点、NCM 下降至少 10%。触发后用卡 1 训练全量无教师 RepViT，batch 3，预训练和微调各 25 轮。启动时加 `--control-after-finish` 可让卡 1 在原任务自然结束后也执行这组对照。
+
+卡 0 确认当前无教师 RepVGG 正常完成后，先训练同子集的无教师基线，再串行比较五种目标。所有组使用固定的 2,409 / 7,227 个 BIT 图对、batch 7、FP32 和 CAdamW，复用原有的 DINOv3 ConvNeXt-Large 第 2 个尺度的缓存。筛选日程为 10 轮预训练和 4 轮微调。用预训练第 10 轮在 Expanded MRSI 600 对上的 Pre、NCM、SR、RMSE 选候选，用另外 290 对单独核验。预算允许时，将对照和候选预训练延长至 18 轮，再从第 18 轮起点微调 8 轮，并用其他随机种子成对复验。[队列配置](configs/teacher_sweep.yml)
+
+机时从卡 0 开始子集实验时计。队列根据实测耗时分配 48–72 小时预算，异常实验单独记录，停止新训练后会补评已保存的权重。每个实验的逐轮 JSON 在 `metrics/`，当前对照表在 sweep 目录的 `comparison.csv`，四项均优的核验结果在 `comparison.txt`。用 `tmux attach -t xipipei:teacher-search` 查看状态，详细进度见 `QUEUE/sweep.log`。
 
 ### 同时启动第 9 轮权重微调和教师权重 0.15 预训练
 

@@ -1,8 +1,11 @@
 """Training-only DataModule with an explicit pretrain/finetune lifecycle."""
 
+from pathlib import Path
+
 import pytorch_lightning as pl
 import torch
 from torch.utils.data import DataLoader
+import yaml
 
 from src.config.paths import load_paths
 from src.datasets.multi_modality import MultiModality
@@ -49,6 +52,14 @@ class MultiSceneDataModule(pl.LightningDataModule):
             teacher_cache_dir=self.project_paths.get("teacher_cache_dir"),
             teacher_enabled=False,
         )
+        manifest = self.project_paths.get("train_pairs_manifest")
+        if manifest:
+            with Path(manifest).open(encoding="utf-8") as stream:
+                target_ids = yaml.safe_load(stream)["targets"]
+            root = Path(self.project_paths["train_data_root"])
+            pairs = {Path(pair["image1_path"]).relative_to(root).as_posix(): pair
+                     for pair in self.train_dataset.dataset}
+            self.train_dataset.dataset = [pairs[target] for target in target_ids]
 
     def train_dataloader(self):
         if self.train_dataset is None:

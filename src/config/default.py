@@ -76,6 +76,7 @@ _CN.DGIM.LOSS.SUB_WEIGHT = 0.1  # default: 0.1
 # Frozen DINOv3 targets are prepared offline; no teacher model is loaded by train.py.
 _CN.TEACHER = CN()
 _CN.TEACHER.ENABLED = True
+_CN.TEACHER.MODE = 'pointwise_cosine'
 _CN.TEACHER.DIM = 384
 _CN.TEACHER.WEIGHT = 0.05  # initial experiment setting, not a measured optimum
 _CN.TEACHER.RAMP_EPOCHS = 5

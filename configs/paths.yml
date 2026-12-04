@@ -9,6 +9,9 @@ paths:
   finetune_config: 'configs/finetune.yml'
   parallel_train_config: 'configs/ft9_pre015.yml'
   repvgg_ablation_config: 'configs/repvgg_ablation.yml'
+  teacher_sweep_config: 'configs/teacher_sweep.yml'
+  repvit_control_config: 'configs/repvit_control.yml'
+  train_pairs_manifest: null  # 三分之一子集实验自动生成；常规训练使用全部图对
   ablation_test_zip: '../test_datasets/DGIM_test_datasets.zip'
   finetune_epoch9_checkpoint: 'outputs/checkpoints/repvit_dino/pretrain/run_25_30_20261201_220543_mn2jw3/epoch=009-step=0021681.ckpt'
 
