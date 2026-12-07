@@ -25,7 +25,9 @@ class MultiSceneDataModule(pl.LightningDataModule):
         self.seed = config.TRAINER.SEED
         self.teacher_enabled = (
             self.stage == "pretrain" and config.TEACHER.ENABLED and config.TEACHER.WEIGHT > 0
+            and config.TEACHER.MODE != "decision_rank_student"
         )
+        self.teacher_start_epoch = config.TEACHER.START_EPOCH
         self.teacher_stop_epoch = config.TEACHER.STOP_EPOCH
         self.train_dataset = None
         if self.stage == "finetune" and self.num_workers != 0:
@@ -69,7 +71,7 @@ class MultiSceneDataModule(pl.LightningDataModule):
             getattr(self.trainer.lightning_module, "resume_data_epoch", 0),
         )
         self.train_dataset.set_teacher_enabled(
-            self.teacher_enabled and epoch < self.teacher_stop_epoch
+            self.teacher_enabled and self.teacher_start_epoch <= epoch < self.teacher_stop_epoch
         )
         # Fresh workers observe the epoch's cache setting. The epoch seed also
         # prevents a resumed loader from restarting the epoch-zero shuffle.

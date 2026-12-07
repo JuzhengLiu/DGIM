@@ -1,6 +1,24 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v17**。常规 RepViT 训练及下述两组 RepVGG 对照均使用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v18**。实验采用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+
+### 固定三分之一数据的骨干与教师实验
+
+两张卡各自串行使用种子 66 和相同的 2,409 对训练图。GPU 0 比较 InceptionNeXt、PKI-v2 启发的多核卷积、FasterNet、MambaOut 四个定制骨干，并配对比较 RepViT 在 1/8 尺度采用 30 块或 14 块。GPU 1 在 RepVGG 上比较教师核验难负例、粗层几何正例加权、精匹配真值窗口采样，另测仅学生困难负例和优胜方案的打乱教师对照。
+
+在服务器项目目录激活 `ljz` 后，于两个 tmux 窗口分别执行下列命令。校准器覆盖预训练和微调，给各组选择相同条件下可用的物理 batch，并以训练域中的 32 对图像比较教师强度。在复现本次强度试验时，可在校准命令末尾加 `--pilot-initializer /path/to/previous/control-pretrain.ckpt` 指向本次使用的历史自训无教师 RepVGG 检查点。正式实验从随机初值开始。
+
+```bash
+# GPU 0
+python tools/calibrate_paired.py --gpu 0 --run-dir ../DGIM_outputs/training/backbones_v18/pilot
+python tools/run_backbone_experiments.py --run-dir ../DGIM_outputs/training/backbones_v18 --calibration ../DGIM_outputs/training/backbones_v18/pilot/calibration.yml
+
+# GPU 1
+python tools/calibrate_paired.py --gpu 1 --run-dir ../DGIM_outputs/training/guidance_v18/pilot
+python tools/run_guidance_experiments.py --run-dir ../DGIM_outputs/training/guidance_v18 --calibration ../DGIM_outputs/training/guidance_v18/pilot/calibration.yml
+```
+
+日程与参数在 `configs/paired_experiments.yml`。短程预训练 10 轮再微调 4 轮。优胜方案与对应物理 batch 的基线从预训练第 10 轮续到 18 轮，再从第 18 轮重新开始 8 轮微调。每个 epoch 在本卡测完整的 890 对，结果写入运行目录中的 `epoch_metrics.xlsx`，各组日志保存在对应子目录；重用同一运行目录可接续训练。初筛依据固定末轮的 600 对数据，另外 290 对用于复核。
 
 ### 双卡训练与逐轮同卡评测
 

@@ -14,6 +14,8 @@ from openpyxl.utils import get_column_letter
 IDENTITY = ("实验", "阶段", "轮次")
 METRICS = ("图像对数", "Pre", "NCM", "成功图对数", "SR", "RMSE (px)")
 STAGES = {"pretrain": "预训练", "finetune": "微调"}
+GUIDANCE_STATS = ("usable_fraction", "mean_weight_change", "trusted_fraction", "window_fraction",
+                  "rank_constraints", "rank_fraction")
 _published = {}
 
 
@@ -53,7 +55,15 @@ def _rows(record):
     values = record["groups"]["ALL/ALL"]
     if len(values) != len(METRICS) or values[0] != 890:
         raise ValueError("Expected six aggregate metrics on all 890 test pairs")
-    summary = (*prefix, *values, record.get("process_peak_GB"))
+    loss = record.get("epoch_losses", {})
+    diagnostic = record.get("diagnostics", {})
+    summary = (*prefix, *values, record.get("process_peak_GB"), record.get("training_peak_GB"),
+               record.get("training_seconds"), record.get("evaluation_seconds"), loss.get("loss"),
+               loss.get("loss_match"), loss.get("loss_teacher"), diagnostic.get("mean_matches"),
+               diagnostic.get("pre_1px"), diagnostic.get("pre_3px"), diagnostic.get("coarse_recall"),
+               *diagnostic.get("confidence_bin_precision", [None]*4),
+               *(loss.get("guide/"+key) for key in GUIDANCE_STATS),
+               *(loss.get(key) for key in ("loss_c", "loss_f", "loss_sub")))
     details = []
     for label, values in sorted(record["groups"].items()):
         if label != "ALL/ALL":
@@ -67,7 +77,8 @@ def _rows(record):
               teacher.get("RAMP_EPOCHS") if enabled else None,
               teacher.get("STOP_EPOCH") if enabled else None,
               record.get("parent"), record["checkpoint"], record.get("checkpoint_sha256"),
-              record["zip_sha256"], record.get("device"))
+              record["zip_sha256"], record.get("device"), record.get("backbone"),
+              teacher.get("SHUFFLE") if enabled else None, teacher.get("START_EPOCH") if enabled else None)
     return (record["arm"], stage != "pretrain", epoch), summary, details, config
 
 
@@ -94,14 +105,19 @@ def publish_epoch_workbook(root, required=None):
         records.sort(key=lambda row: row[0])
         book = Workbook()
         book.remove(book.active)
-        all_rows = _sheet(book, "逐轮结果", (*IDENTITY, *METRICS, "推理峰值显存 (GB)"),
-                          (30, 12, 10, 14, 13, 15, 14, 13, 14, 22))
+        quality = ("训练整卡峰值 (GB)", "训练秒数", "评测秒数", "总损失", "匹配损失", "教师损失",
+                   "平均输出点数", "Pre ≤1px", "Pre ≤3px", "粗匹配召回", "置信度 [0,.25) Pre",
+                   "置信度 [.25,.5) Pre", "置信度 [.5,.75) Pre", "置信度 [.75,1] Pre")
+        extra = (*quality, *("guide/"+key for key in GUIDANCE_STATS), "粗匹配损失", "细匹配损失", "亚像素损失")
+        all_rows = _sheet(book, "逐轮结果", (*IDENTITY, *METRICS, "推理峰值显存 (GB)", *extra),
+                          (30, 12, 10, 14, 13, 15, 14, 13, 14, 22, *([24]*len(extra))))
         groups = _sheet(book, "分组评测", (*IDENTITY, "数据集", "场景或模态", *METRICS),
                         (30, 12, 10, 28, 30, 14, 13, 15, 14, 13, 14))
         configs = _sheet(book, "训练与权重", (*IDENTITY, "运行名", "Batch", "优化器", "教师目标",
                          "教师权重上限", "Ramp 轮数", "Stop (0-based)", "初始化权重", "被测权重",
-                         "权重 SHA-256", "测试集 SHA-256", "推理 GPU"),
-                         (30, 12, 10, 42, 10, 14, 25, 16, 14, 18, 55, 55, 68, 68, 48))
+                         "权重 SHA-256", "测试集 SHA-256", "推理 GPU", "骨干", "打乱教师",
+                         "Start (0-based)"),
+                         (30, 12, 10, 42, 10, 14, 25, 16, 14, 18, 55, 55, 68, 68, 48, 20, 14, 18))
         for _, summary, details, config in records:
             all_rows.append(summary)
             for detail in details:
@@ -113,7 +129,8 @@ def publish_epoch_workbook(root, required=None):
             for path, error in errors.items():
                 skipped.append((str(path.relative_to(root)), error))
         formats = {"Pre": "0.00%", "NCM": "#,##0.00", "SR": "0.00%", "RMSE (px)": "0.000",
-                   "推理峰值显存 (GB)": "0.00"}
+                   "推理峰值显存 (GB)": "0.00", "训练整卡峰值 (GB)": "0.00",
+                   **{name: "0.00%" for name in quality[7:]}}
         for sheet in book:
             sheet.auto_filter.ref = sheet.dimensions
             for header in sheet[1]:

@@ -66,7 +66,8 @@ def metadata(path):
     return dict(checkpoint=str(path.resolve()), run=run["run_name"], arm=trainer["EXP_NAME"],
                 stage=run["stage"], epoch=int(obj["epoch"]) + 1, step=int(obj["global_step"]),
                 batch=trainer["BATCH_SIZE"], optimizer=trainer["OPTIMIZER"], teacher=config["TEACHER"],
-                parent=run.get("initialization_checkpoint"), checkpoint_size=path.stat().st_size,
+                parent=run.get("initialization_checkpoint"), training_log_dir=run.get("log_dir"),
+                backbone=config.get("DGIM", {}).get("BACKBONE_TYPE"), checkpoint_size=path.stat().st_size,
                 checkpoint_mtime_ns=path.stat().st_mtime_ns)
 
 
@@ -99,7 +100,7 @@ def gpu_processes(gpu=0):
     return processes, prior_scorer
 
 
-def worker(checkpoint, archive, output):
+def worker(checkpoint, archive, output, diagnostics=False):
     # subprocess.run(timeout=...) can kill the CPU supervisor directly. A worker should release CUDA too.
     if sys.platform == "linux" and "DGIM_SCORE_PARENT" in os.environ:
         import ctypes
@@ -112,36 +113,48 @@ def worker(checkpoint, archive, output):
     import torch
     from tools.score_repvgg_ablation import score
     cv2.setNumThreads(1)
-    torch.cuda.set_per_process_memory_fraction(2.10e9 / torch.cuda.get_device_properties(0).total_memory)
+    # v18 evaluates after training has exited; its four new feature stacks have different workspaces.
+    torch.cuda.set_per_process_memory_fraction((4e9 if diagnostics else 2.10e9) / torch.cuda.get_device_properties(0).total_memory)
+    details = {} if diagnostics else None
     with ZipFile(archive) as z:
         truth = sorted(PurePosixPath(n) for n in z.namelist() if n.lower().endswith(".npy"))
         groups = Counter(p.parts[-4:-2] for p in truth)
         if len(set(truth)) != 890 or sorted(groups.values()) != [30,30,60,80,90]+[100]*6:
             raise ValueError("Expected 890 unique test pairs in the released 290 + 600 archive")
-        scores = {"/".join(k): v for k, v in score(checkpoint, z, truth).items()}
+        scores = {"/".join(k): v for k, v in score(checkpoint, z, truth, details).items()}
     atomic_json(output, dict(groups=scores, metrics=dict(zip(METRICS, scores["ALL/ALL"])),
                              torch_reserved_GB=torch.cuda.max_memory_reserved()/1e9,
-                             torch_allocated_GB=torch.cuda.max_memory_allocated()/1e9))
+                             torch_allocated_GB=torch.cuda.max_memory_allocated()/1e9,
+                             **({"diagnostics": details} if diagnostics else {})))
 
 
-def supervised(checkpoint, archive, gpu=0):
+def inference_headroom(total_bytes, board_limit_gb):
+    reserve = max(1.12e9, total_bytes - board_limit_gb * 1e9)
+    return max(6e9, reserve + 5e9), reserve
+
+
+def supervised(checkpoint, archive, gpu=0, diagnostics=False, board_limit_gb=28.85):
     from filelock import FileLock
     uuid = query_card("--query-gpu=uuid", gpu)
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": uuid, "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
            "DGIM_SCORE_PARENT": str(os.getpid())}
+    minimum_free, reserve = (3.55e9, 1.12e9)
+    if diagnostics:
+        total_bytes = int(query_card("--query-gpu=memory.total", gpu)) * 2 ** 20
+        minimum_free, reserve = inference_headroom(total_bytes, board_limit_gb)
     gpu_lock = FileLock(str(Path(tempfile.gettempdir()) / f"dgim-epoch-score-gpu{gpu}.lock"))
     with tempfile.TemporaryDirectory(prefix="dgim-epoch-score-") as temp:
         result = Path(temp) / "worker.json"
         while True:
             # Historical batch-one FP16 inference peaked at 2.39 GB for RepVGG.
-            while available_bytes(gpu) < 3.55e9 or gpu_processes(gpu)[1]:
+            while available_bytes(gpu) < minimum_free or gpu_processes(gpu)[1]:
                 time.sleep(5)
             with gpu_lock:
-                if available_bytes(gpu) < 3.55e9 or gpu_processes(gpu)[1]:
+                if available_bytes(gpu) < minimum_free or gpu_processes(gpu)[1]:
                     continue
                 proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--worker",
                                          "--checkpoint", str(checkpoint), "--test-zip", str(archive),
-                                         "--output", str(result)], env=env)
+                                         "--output", str(result), *(["--diagnostics"] if diagnostics else [])], env=env)
                 peak = 0
                 paused = False
                 try:
@@ -149,9 +162,9 @@ def supervised(checkpoint, archive, gpu=0):
                         free = available_bytes(gpu)
                         processes, prior_scorer = gpu_processes(gpu)
                         peak = max(peak, processes.get(proc.pid, 0))
-                        if peak > 2.75e9:
-                            raise MemoryError(f"Checkpoint exceeded the 2.75 GB process budget: {checkpoint}")
-                        if free < 1.12e9 or prior_scorer:
+                        if peak > (5e9 if diagnostics else 2.75e9):
+                            raise MemoryError(f"Checkpoint exceeded its inference process memory budget: {checkpoint}")
+                        if free < reserve or prior_scorer:
                             paused = True
                             break
                         time.sleep(.4)
@@ -168,7 +181,7 @@ def supervised(checkpoint, archive, gpu=0):
             return {**json.loads(result.read_text()), "device":uuid, "physical_gpu":gpu, "process_peak_GB":peak/1e9}
 
 
-def score_one(checkpoint, archive, output, test_sha=None, gpu=0):
+def score_one(checkpoint, archive, output, test_sha=None, gpu=0, diagnostics=False, board_limit_gb=28.85):
     """Return a complete numeric record. Independent invocations serialize on each card."""
     from filelock import FileLock
     archive, checkpoint, output = map(Path, (archive, checkpoint, output))
@@ -182,11 +195,11 @@ def score_one(checkpoint, archive, output, test_sha=None, gpu=0):
             except json.JSONDecodeError:
                 prior = {}
             if (prior.get("physical_gpu", 0) == gpu and prior.get("zip_sha256") == test_sha
-                    and prior.get("metrics", {}).get("pairs") == 890
+                    and prior.get("metrics", {}).get("pairs") == 890 and (not diagnostics or "diagnostics" in prior)
                     and all(prior.get(k) == info[k] for k in ("checkpoint","checkpoint_size","checkpoint_mtime_ns"))):
                 return prior
         weight_sha = digest(checkpoint)
-        result = supervised(checkpoint, archive, gpu)
+        result = supervised(checkpoint, archive, gpu, diagnostics, board_limit_gb)
         if (checkpoint.stat().st_size, checkpoint.stat().st_mtime_ns) != (
                 info["checkpoint_size"], info["checkpoint_mtime_ns"]):
             raise RuntimeError(f"Checkpoint changed during evaluation: {checkpoint}")
@@ -379,6 +392,7 @@ def main():
     parser.add_argument("--interval", type=float, default=30)
     parser.add_argument("--inventory-only", action="store_true", help="Discover and import completed scores without GPU inference")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--diagnostics", action="store_true", help="collect threshold and candidate-quality metrics")
     args = parser.parse_args()
     if args.gpu < 0 or (args.run_dir and args.gpu != 0):
         parser.error("--gpu requires a nonnegative index; --run-dir uses physical GPU 0")
@@ -387,11 +401,11 @@ def main():
     elif not args.output:
         parser.error("--checkpoint requires --output")
     elif args.worker:
-        worker(args.checkpoint,args.test_zip,args.output)
+        worker(args.checkpoint,args.test_zip,args.output,args.diagnostics)
     else:
         from src.config.paths import load_paths
         archive = args.test_zip or Path(load_paths(args.paths)["ablation_test_zip"])
-        score_one(args.checkpoint.resolve(),archive,args.output,gpu=args.gpu)
+        score_one(args.checkpoint.resolve(),archive,args.output,gpu=args.gpu,diagnostics=args.diagnostics)
 
 
 if __name__ == "__main__":

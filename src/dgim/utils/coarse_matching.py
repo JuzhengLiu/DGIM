@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from einops.einops import rearrange
+from src.losses.decision_guidance import guide_windows, rank_loss
 
 INF = 1e9
 
@@ -108,6 +109,8 @@ class CoarseMatching(nn.Module):
 
         # predict coarse matches from conf_matrix
         data.update(**self.get_coarse_match(conf_matrix_0_to_1, conf_matrix_1_to_0, data))
+        if self.training and data.get('guide_mode') in ('decision_rank', 'decision_rank_student'):
+            data['decision_rank_loss'] = rank_loss(data, feat_c0, feat_c1, self.temperature)
 
     @torch.no_grad()
     def get_coarse_match(self, conf_matrix_0_to_1, conf_matrix_1_to_0, data):
@@ -181,6 +184,8 @@ class CoarseMatching(nn.Module):
             if num_gt:
                 # Fill the remaining windows with genuine homography correspondences.
                 gt_indices = torch.randint(num_gt, (num_matches_train - len(b_ids),), device=_device)
+                if 'window_teacher_prob' in data:
+                    gt_indices = guide_windows(data, gt_indices)
                 b_ids = torch.cat((b_ids, data['spv_b_ids'][gt_indices]))
                 i_ids = torch.cat((i_ids, data['spv_i_ids'][gt_indices]))
                 j_ids = torch.cat((j_ids, data['spv_j_ids'][gt_indices]))

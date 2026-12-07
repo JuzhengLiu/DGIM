@@ -1,3 +1,5 @@
+from contextlib import nullcontext
+
 import torch
 import torch.nn as nn
 from einops.einops import rearrange
@@ -33,11 +35,19 @@ class DGIM(nn.Module):
         self.config = config
 
         # Modules
-        self.backbone = build_backbone(config)
-        self.dgim_coarse = LocalFeatureTransformer(config)
-        self.coarse_matching = CoarseMatching(config['match_coarse'])
-        self.fine_preprocess = FinePreprocess(config)
-        self.fine_matching = FineMatching(config)
+        seed = config.get('shared_head_seed', -1)
+        # Models are built on CPU. Separate initialization from data sampling
+        # and reset the common head's stream after the variable-size backbone.
+        with torch.random.fork_rng(devices=[]) if seed >= 0 else nullcontext():
+            if seed >= 0:
+                torch.default_generator.manual_seed(seed)
+            self.backbone = build_backbone(config)
+            if seed >= 0:
+                torch.default_generator.manual_seed(seed)
+            self.dgim_coarse = LocalFeatureTransformer(config)
+            self.coarse_matching = CoarseMatching(config['match_coarse'])
+            self.fine_preprocess = FinePreprocess(config)
+            self.fine_matching = FineMatching(config)
 
     def forward(self, data, return_backbone=False):
         """

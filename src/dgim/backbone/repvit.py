@@ -130,7 +130,7 @@ class RepViT_8_2(nn.Module):
     STAGE_DIMS = (128, 196, 256, 256)
     OUT_STRIDES = (2, 4, 8, 8)
 
-    def __init__(self, config, deploy=False):
+    def __init__(self, config, deploy=False, coarse_blocks=30):
         super().__init__()
         if tuple(config['block_dims']) != (128, 196, 256):
             raise ValueError('This RepViT backbone requires BLOCK_DIMS=[128,196,256].')
@@ -162,6 +162,13 @@ class RepViT_8_2(nn.Module):
             RepViTBlock(256, 256, use_se=True),
         )
         self._initialize_weights()
+        if coarse_blocks == 14:
+            # Initialize the full model first: the two depth arms share exactly
+            # the same initial stem, first 12 coarse blocks and last two blocks.
+            self.stage3 = self.stage3[:12]
+            self.DEPTHS = (2, 4, 12, 2)
+        elif coarse_blocks != 30:
+            raise ValueError('The RepViT depth comparison uses 14 or 30 coarse blocks.')
         if deploy:
             self.eval()
             self.switch_to_deploy()

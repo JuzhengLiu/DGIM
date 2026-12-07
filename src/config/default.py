@@ -4,6 +4,7 @@ _CN = CN()
 ##############  ↓  DGIM Pipeline  ↓  ##############
 _CN.DGIM = CN()
 _CN.DGIM.BACKBONE_TYPE = 'RepViT'
+_CN.DGIM.SHARED_HEAD_SEED = -1  # nonnegative seeds isolate backbone/head initialization for paired experiments
 _CN.DGIM.ALIGN_CORNER = False
 _CN.DGIM.RESOLUTION = (8, 2)
 
@@ -77,6 +78,8 @@ _CN.DGIM.LOSS.SUB_WEIGHT = 0.1  # default: 0.1
 _CN.TEACHER = CN()
 _CN.TEACHER.ENABLED = True
 _CN.TEACHER.MODE = 'pointwise_cosine'
+_CN.TEACHER.START_EPOCH = 0
+_CN.TEACHER.SHUFFLE = False
 _CN.TEACHER.DIM = 384
 _CN.TEACHER.WEIGHT = 0.05  # initial experiment setting, not a measured optimum
 _CN.TEACHER.RAMP_EPOCHS = 5

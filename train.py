@@ -1,7 +1,9 @@
 """Run one manually selected DGIM training stage; never starts another stage."""
 
 import argparse
+import os
 from pathlib import Path
+import subprocess
 
 from loguru import logger
 import pytorch_lightning as pl
@@ -11,6 +13,7 @@ from pytorch_lightning.loggers import TensorBoardLogger
 from pytorch_lightning.strategies import DDPStrategy
 
 from src.config.training import prepare_training
+from src.dgim.backbone import BACKBONE_NAMES
 from src.lightning.checkpoint import StageCheckpoint, StopAfterEpoch
 from src.lightning.data import MultiSceneDataModule
 from src.lightning.lightning_dgim import PL_DGIM
@@ -24,7 +27,7 @@ def parse_args():
     parser.add_argument('--paths', dest='paths_config', default=None, help='resource path YML override')
     parser.add_argument('--model-config', '--main_cfg_path', dest='main_cfg_path', default=None)
     parser.add_argument('--data-config', '--data_cfg_path', dest='data_cfg_path', default=None)
-    parser.add_argument('--backbone', choices=('repvit', 'repvgg'), default=None)
+    parser.add_argument('--backbone', type=str.lower, choices=tuple(BACKBONE_NAMES), default=None)
     parser.add_argument('--no-teacher', action='store_true')
     parser.add_argument('--exp-name', '--exp_name', dest='exp_name', default=None)
     parser.add_argument('--run-name', default=None, help='new experiment directory, e.g. run02')
@@ -39,6 +42,8 @@ def parse_args():
     parser.add_argument('--precision', choices=('32-true', '16-mixed', 'bf16-mixed'), default=None)
     parser.add_argument('--gpu-headroom-gb', type=float,
                         help='single GPU: leave this many decimal GB for other work')
+    parser.add_argument('--board-limit-gb', type=float,
+                        help='single physical GPU: decimal GB budget including other board users')
     parser.add_argument('--accumulate-grad-batches', type=int, default=None)
     parser.add_argument('--save-every-n-epochs', type=int, default=None)
     parser.add_argument('--pretrained', '--ckpt_path', dest='pretrained', default=None,
@@ -58,18 +63,25 @@ def parse_args():
 def main():
     args = parse_args()
     config, paths = prepare_training(args)
-    if args.gpu_headroom_gb is not None:
-        if args.gpu_headroom_gb <= 0 or args.accelerator != 'gpu' or args.devices != 1:
+    if args.gpu_headroom_gb is not None or args.board_limit_gb is not None:
+        if args.accelerator != 'gpu' or args.devices != 1 or (args.gpu_headroom_gb is not None and args.gpu_headroom_gb <= 0):
             raise ValueError('--gpu-headroom-gb requires a positive reserve and one GPU.')
         free, _ = torch.cuda.mem_get_info(0)
         total = torch.cuda.get_device_properties(0).total_memory
         # Contexts and library workspaces can allocate outside PyTorch's allocator.
-        limit = free - (args.gpu_headroom_gb + 1.0) * 1e9
+        limit = free - ((args.gpu_headroom_gb or 0) + 1.0) * 1e9
+        if args.board_limit_gb is not None:
+            physical = os.environ.get('CUDA_VISIBLE_DEVICES', '0').split(',')[0]
+            used_mib = int(subprocess.check_output(
+                ['nvidia-smi', '-i', physical, '--query-gpu=memory.used',
+                 '--format=csv,noheader,nounits'], text=True).strip())
+            board_budget = args.board_limit_gb * 1e9 - used_mib * 2**20
+            limit = min(limit, board_budget + torch.cuda.memory_reserved(0) - 0.8e9)
         if limit <= 0:
             raise RuntimeError('Insufficient GPU memory for the configured free-space reserve.')
         torch.cuda.set_per_process_memory_fraction(min(limit / total, 1.0), 0)
-        logger.info('CUDA allocator limit {:.2f} GB, requested headroom {:.2f} GB',
-                    limit / 1e9, args.gpu_headroom_gb)
+        logger.info('CUDA allocator limit {:.2f} GB, requested headroom {} GB, board limit {} GB',
+                    limit / 1e9, args.gpu_headroom_gb, args.board_limit_gb)
     pl.seed_everything(config.TRAINER.SEED, workers=True)
     model = PL_DGIM(config, pretrained_ckpt=args.pretrained_checkpoint)
     data_module = MultiSceneDataModule(args, config)

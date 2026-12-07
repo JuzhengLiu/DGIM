@@ -11,6 +11,7 @@ from torch import nn
 from src.dgim import DGIM
 from src.dgim.utils.supervision import compute_supervision_coarse, compute_supervision_fine
 from src.losses.dgim_loss import DGIMLoss
+from src.losses.decision_guidance import DECISION_MODES, prepare_positive_guidance
 from src.losses.teacher_loss import TEACHER_MODES, distillation_loss, teacher_weight
 from src.optimizers import build_optimizer, build_scheduler, optimizer_steps_per_epoch
 
@@ -47,9 +48,10 @@ class PL_DGIM(pl.LightningModule):
         # Only pretraining with a teacher has projection parameters. It maps
         # the student's raw /8 features to the fixed cached teacher dimension.
         self.teacher_projection = None
-        if self.teacher_enabled:
+        self.decision_mode = config.TEACHER.MODE if config.TEACHER.MODE in DECISION_MODES else None
+        if self.teacher_enabled and not self.decision_mode:
             if config.TEACHER.MODE not in TEACHER_MODES:
-                raise ValueError(f"Unknown TEACHER.MODE {config.TEACHER.MODE}; choose one of {TEACHER_MODES}.")
+                raise ValueError(f"Unknown TEACHER.MODE {config.TEACHER.MODE}.")
             self.teacher_projection = nn.Conv2d(
                 config.DGIM.COARSE.D_MODEL, config.TEACHER.DIM, kernel_size=1, bias=False
             )
@@ -160,7 +162,9 @@ class PL_DGIM(pl.LightningModule):
             settings = saved.get(section, {})
             if section == "TEACHER":
                 # Before the mode field was introduced every run used pointwise cosine.
-                settings = {"MODE": "pointwise_cosine", **settings}
+                settings = {"MODE": "pointwise_cosine", "START_EPOCH": 0, "SHUFFLE": False, **settings}
+            if section == "DGIM":
+                settings = {"SHARED_HEAD_SEED": -1, **settings}
             if settings != self.training_config[section]:
                 raise ValueError(f"--resume requires the same {section} configuration as the checkpoint.")
         # Maximum epochs may be extended. Stage, optimization, and distillation
@@ -203,6 +207,7 @@ class PL_DGIM(pl.LightningModule):
             weight=self.config.TEACHER.WEIGHT,
             ramp_epochs=self.config.TEACHER.RAMP_EPOCHS,
             stop_epoch=self.config.TEACHER.STOP_EPOCH,
+            start_epoch=self.config.TEACHER.START_EPOCH,
         )
 
     def _trainval_inference(self, batch, return_backbone=False):
@@ -210,6 +215,9 @@ class PL_DGIM(pl.LightningModule):
         with self.profiler.profile("Compute coarse supervision"):
             with torch.autocast(device_type=device_type, enabled=False):
                 compute_supervision_coarse(batch, self.config)
+        if batch.get("guide_mode") in ("decision_focal", "decision_windows"):
+            prepare_positive_guidance(batch, batch["guide_mode"], batch["guide_weight"],
+                                      batch["guide_shuffle"], batch["guide_generator"])
         with self.profiler.profile("DGIM"):
             self.matcher(batch, return_backbone=return_backbone)
         with self.profiler.profile("Compute fine supervision"):
@@ -224,11 +232,18 @@ class PL_DGIM(pl.LightningModule):
 
     def training_step(self, batch, batch_idx):
         weight = self._teacher_weight()
-        self._trainval_inference(batch, return_backbone=weight > 0)
+        if self.decision_mode and weight > 0:
+            generator = torch.Generator(device=batch["image0"].device)
+            generator.manual_seed(self.config.TRAINER.SEED + self.current_epoch * 1000003 + batch_idx)
+            batch.update(guide_mode=self.decision_mode, guide_weight=weight,
+                         guide_shuffle=self.config.TEACHER.SHUFFLE, guide_generator=generator)
+        self._trainval_inference(batch, return_backbone=weight > 0 and self.decision_mode is None)
         matching_loss = batch["loss"]
         feature_loss = matching_loss.new_zeros(())
-        if weight > 0:
+        if weight > 0 and self.decision_mode is None:
             feature_loss = distillation_loss(self.config.TEACHER.MODE, self.teacher_projection, batch)
+        elif "decision_rank_loss" in batch:
+            feature_loss = batch["decision_rank_loss"]
         total_loss = matching_loss + weight * feature_loss
         batch_size = batch["image0"].shape[0]
         metrics = {
@@ -245,6 +260,9 @@ class PL_DGIM(pl.LightningModule):
         )
         self.log("train/teacher_weight", weight, on_step=True, on_epoch=False,
                  batch_size=batch_size)
+        if batch.get("guide_stats"):
+            self.log_dict({f"guide/{key}": value.detach() for key, value in batch["guide_stats"].items()},
+                          on_step=False, on_epoch=True, batch_size=batch_size, sync_dist=False)
         values = torch.stack([value.detach().double() for value in metrics.values()])
         self._epoch_totals[:6] += values * batch_size
         self._epoch_totals[6] += batch_size

@@ -38,7 +38,8 @@ def prepare_training(args):
         if value is not None:
             setattr(config.TRAINER, key, value)
     if args.backbone is not None:
-        config.DGIM.BACKBONE_TYPE = {'repvit': 'RepViT', 'repvgg': 'RepVGG'}[args.backbone]
+        from src.dgim.backbone import BACKBONE_NAMES
+        config.DGIM.BACKBONE_TYPE = BACKBONE_NAMES[args.backbone.lower()]
     if args.no_teacher:
         config.TEACHER.ENABLED = False
     if config.TRAINER.EXP_NAME is None:

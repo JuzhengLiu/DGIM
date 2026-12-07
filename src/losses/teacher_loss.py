@@ -8,16 +8,17 @@ TEACHER_MODES = ("pointwise_cosine", "spatial_energy", "local_affinity",
                  "cross_view_margin", "cross_view_distribution")
 
 
-def teacher_weight(epoch, *, enabled, weight, ramp_epochs, stop_epoch):
+def teacher_weight(epoch, *, enabled, weight, ramp_epochs, stop_epoch, start_epoch=0):
     """Ramp over epochs 0..4, decay over 5..9, and disable at epoch 10.
 
     With the default epoch counts the multipliers are .2, .4, .6, .8, 1,
     1, .8, .6, .4, .2, followed by zero.
     """
-    if not enabled or epoch >= stop_epoch:
+    if not enabled or epoch < start_epoch or epoch >= stop_epoch:
         return 0.0
-    if weight < 0 or not 0 < ramp_epochs < stop_epoch:
-        raise ValueError("Teacher scheduling requires weight >= 0 and 0 < ramp_epochs < stop_epoch.")
+    epoch, stop_epoch = epoch - start_epoch, stop_epoch - start_epoch
+    if weight < 0 or start_epoch < 0 or not 0 < ramp_epochs < stop_epoch:
+        raise ValueError("Teacher scheduling requires a nonnegative start and 0 < ramp_epochs < active epochs.")
     if epoch < ramp_epochs:
         multiplier = (epoch + 1) / ramp_epochs
     else:

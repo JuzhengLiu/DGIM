@@ -38,11 +38,11 @@ HEADERS = {
 }
 
 
-def pair_metrics(points0, points1, confidence, transform):
+def pair_metrics(points0, points1, confidence, transform, diagnostic=None):
     """Forward reprojection on the reference-to-target homography in the released archive."""
     if len(points0) > 4096:
         top = np.argsort(-confidence, kind="stable")[:4096]
-        points0, points1 = points0[top], points1[top]
+        points0, points1, confidence = points0[top], points1[top], confidence[top]
     projected = np.column_stack((points0, np.ones(len(points0)))) @ transform.T
     valid = np.isfinite(projected).all(axis=1) & (np.abs(projected[:, 2]) > 1e-10)
     squared = np.full(len(points0), np.inf)
@@ -52,6 +52,12 @@ def pair_metrics(points0, points1, confidence, transform):
     success = ncm >= 20
     precision = ncm / len(points0) if len(points0) else 0.0
     rmse = float(np.sqrt(squared[correct].mean())) if success else 10.0
+    if diagnostic is not None:
+        diagnostic.update(matches=len(points0), correct_1px=int((squared <= 1).sum()),
+                          correct_3px=int((squared <= 9).sum()), correct_5px=ncm)
+        bins = np.digitize(confidence, [.25, .50, .75])
+        diagnostic["confidence_counts"] = np.bincount(bins, minlength=4).tolist()
+        diagnostic["confidence_correct"] = np.bincount(bins[correct], minlength=4).tolist()
     return precision, ncm, int(success), rmse
 
 
@@ -68,8 +74,29 @@ def read_gray(archive, path):
     return torch.from_numpy(gray).float().div_(255)[None, None].to("cuda:0", dtype=torch.float16)
 
 
+def coarse_recall_counts(batch, transform):
+    """Intersection with the union of both rounded, in-bounds homography maps."""
+    h0, w0 = batch["hw0_c"]
+    h1, w1 = batch["hw1_c"]
+    stride = batch["hw0_i"][0] // h0
+    def warp(h, w, dest_h, dest_w, matrix):
+        y, x = np.indices((h, w)).reshape(2, -1)
+        homogeneous = np.stack((x*stride, y*stride, np.ones(len(x))), 1) @ matrix.T
+        valid = np.isfinite(homogeneous).all(1) & (np.abs(homogeneous[:, 2]) > 1e-10)
+        index = np.flatnonzero(valid)
+        xy = np.rint(homogeneous[valid, :2] / (stride * homogeneous[valid, 2:3]))
+        inside = (xy[:, 0] >= 0) & (xy[:, 0] < dest_w) & (xy[:, 1] >= 0) & (xy[:, 1] < dest_h)
+        xy = xy[inside].astype(np.int64)
+        return index[inside], xy[:, 0] + dest_w*xy[:, 1]
+    i, j = warp(h0, w0, h1, w1, transform)
+    rj, ri = warp(h1, w1, h0, w0, np.linalg.inv(transform))
+    gt = np.union1d(i*(h1*w1)+j, ri*(h1*w1)+rj)
+    pred = batch["i_ids"].cpu().numpy() * (h1*w1) + batch["j_ids"].cpu().numpy()
+    return int(np.intersect1d(gt, pred).size), int(gt.size)
+
+
 @torch.inference_mode()
-def score(checkpoint, archive, truth):
+def score(checkpoint, archive, truth, diagnostics=None):
     matcher = load_matcher(checkpoint, device="cuda:0", half=True)
     groups = defaultdict(list)
     previous = None
@@ -80,13 +107,30 @@ def score(checkpoint, archive, truth):
             previous = path.parent
         batch = {"image0": reference, "image1": read_gray(archive, path.with_suffix(".PNG"))}
         matcher(batch)
+        transform = np.load(io.BytesIO(archive.read(str(path))), allow_pickle=False)
+        diagnostic = {} if diagnostics is not None else None
         result = pair_metrics(batch["mkpts0_f"].double().cpu().numpy(),
                               batch["mkpts1_f"].double().cpu().numpy(),
                               batch["mconf_f"].float().cpu().numpy(),
-                              np.load(io.BytesIO(archive.read(str(path))), allow_pickle=False))
+                              transform, diagnostic)
+        if diagnostics is not None:
+            hits, valid = coarse_recall_counts(batch, transform)
+            diagnostic.update(coarse_hits=hits, coarse_gt=valid)
+            diagnostics.setdefault("per_pair", {})[str(path)] = diagnostic
         groups[subset, group].append(result)
         groups[subset, "ALL"].append(result)
         groups["ALL", "ALL"].append(result)
+    if diagnostics is not None:
+        pairs = list(diagnostics["per_pair"].values())
+        diagnostics["mean_matches"] = float(np.mean([p["matches"] for p in pairs]))
+        for threshold in (1, 3):
+            diagnostics[f"pre_{threshold}px"] = float(np.mean([
+                p[f"correct_{threshold}px"] / max(p["matches"], 1) for p in pairs]))
+        valid = sum(p["coarse_gt"] for p in pairs)
+        diagnostics["coarse_recall"] = sum(p["coarse_hits"] for p in pairs) / max(valid, 1)
+        counts = np.sum([p["confidence_counts"] for p in pairs], axis=0)
+        wins = np.sum([p["confidence_correct"] for p in pairs], axis=0)
+        diagnostics["confidence_bin_precision"] = [float(n/d) if d else None for n,d in zip(wins, counts)]
     return {group: summarize(rows) for group, rows in groups.items()}
 
 

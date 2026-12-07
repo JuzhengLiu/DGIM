@@ -1,0 +1,40 @@
+# 两张卡各自串行。24 小时作为预计用时，所有列出的实验都会执行。
+seed: 66
+subset_seed: 20261204
+subset_sha256: 7808e902f9c0fc5b0163d72244a94b4b5959a14d961c3ff2be6898ac5db74e9c
+target_hours: 24
+board_limit_gb: 28.85
+screen: {pretrain: 10, finetune: 4}
+deep: {pretrain: 18, finetune: 8}
+trainer:
+  PRECISION: '32-true'
+  ACCELERATOR: gpu
+  DEVICES: 1
+  NUM_NODES: 1
+  NUM_WORKERS: 0
+  ACCUMULATE_GRAD_BATCHES: 1
+  OPTIMIZER: cadamw
+  CADAMW_DECAY: 0.01
+  WARMUP_RATIO: 0.1
+  MSLR_GAMMA: 0.5
+  GRADIENT_CLIPPING: 0.5
+  EARLY_STOP_ENABLED: false
+  SAVE_EVERY_N_EPOCHS: 1
+  SAVE_LAST: false
+pretrain: {LR: 0.0005, WARMUP_EPOCHS: 3, MILESTONES: [8, 12, 16]}
+finetune: {LR: 0.000125, WARMUP_EPOCHS: 0, MILESTONES: [4, 6]}
+backbones:
+  inception: InceptionNeXt
+  pki: PKIv2
+  faster: FasterNet
+  mamba: MambaOut
+  repvit30: RepViT
+  repvit14: RepViT14
+backbone_finalists: [inception, pki, faster, mamba]
+teacher: {START_EPOCH: 2, RAMP_EPOCHS: 3, STOP_EPOCH: 8, SHUFFLE: false}
+guidance:
+  hard_negative: {MODE: decision_rank, WEIGHT: 0.03}
+  positive_weight: {MODE: decision_focal, WEIGHT: 0.25}
+  fine_windows: {MODE: decision_windows, WEIGHT: 0.25}
+  student_only: {MODE: decision_rank_student, WEIGHT: 0.03}
+guidance_finalists: [hard_negative, positive_weight, fine_windows]

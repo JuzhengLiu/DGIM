@@ -27,7 +27,10 @@ class DGIMLoss(nn.Module):
         """
         # Only positive correspondences contribute to this term. Select them
         # before clamping instead of retaining two full [B, HW0, HW1] copies.
-        b, i, j = data["conf_matrix_gt"].nonzero(as_tuple=True)
+        if 'positive_focal_weights' in data:
+            b, i, j = (data[k] for k in ('spv_b_ids', 'spv_i_ids', 'spv_j_ids'))
+        else:
+            b, i, j = data["conf_matrix_gt"].nonzero(as_tuple=True)
         forward = data["conf_matrix_0_to_1"][b, i, j].float().clamp(1e-6, 1 - 1e-6)
         reverse = data["conf_matrix_1_to_0"][b, i, j].float().clamp(1e-6, 1 - 1e-6)
         alpha = self.loss_config['focal_alpha']
@@ -38,6 +41,8 @@ class DGIMLoss(nn.Module):
             loss_pos = loss_pos * weight[b, i, j]
         elif 'mask0' in data:
             loss_pos = loss_pos * (data['mask0'].flatten(1)[b, i] & data['mask1'].flatten(1)[b, j])
+        if 'positive_focal_weights' in data:
+            loss_pos = loss_pos * data['positive_focal_weights']
         return self.pos_w * loss_pos.sum() / max(loss_pos.numel(), 1)
 
     def compute_fine_loss(self, data):
