@@ -37,6 +37,7 @@ class PL_DGIM(pl.LightningModule):
         self.dgim_cfg = lower_config["dgim"]
         self.profiler = profiler or PassThroughProfiler()
         self.matcher = DGIM(config=self.dgim_cfg)
+        self.matcher.dgim_coarse.checkpoint_layers = config.TRAINER.CHECKPOINT_COARSE
         self.loss = DGIMLoss(lower_config)
         self.dump_dir = dump_dir
         self.initialization_checkpoint = pretrained_ckpt

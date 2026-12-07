@@ -1,6 +1,6 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v18**。实验采用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v19**。实验采用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
 ### 固定三分之一数据的骨干与教师实验
 
@@ -19,6 +19,15 @@ python tools/run_guidance_experiments.py --run-dir ../DGIM_outputs/training/guid
 ```
 
 日程与参数在 `configs/paired_experiments.yml`。短程预训练 10 轮再微调 4 轮。优胜方案与对应物理 batch 的基线从预训练第 10 轮续到 18 轮，再从第 18 轮重新开始 8 轮微调。每个 epoch 在本卡测完整的 890 对，结果写入运行目录中的 `epoch_metrics.xlsx`，各组日志保存在对应子目录；重用同一运行目录可接续训练。初筛依据固定末轮的 600 对数据，另外 290 对用于复核。
+
+GPU 1 的固定 batch 8 方案使用同一组教师系数，在 FP32 训练时重算粗匹配 Transformer 的中间激活。下面的 `old` 指向先前 GPU 1 的结果目录。`old/pilot/calibration.yml` 保存已选系数，`new` 使用独立目录。校准时可加上前述 `--pilot-initializer`。
+
+```bash
+old=../DGIM_outputs/training/v18_seed66_20261207_guidance
+new=../DGIM_outputs/training/v19_seed66_20261207_guidance_b8
+python tools/calibrate_paired.py --gpu 1 --config configs/guidance_batch8.yml --guidance-calibration "$old/pilot/calibration.yml" --run-dir "$new/pilot"
+python tools/run_guidance_experiments.py --config configs/guidance_batch8.yml --calibration "$new/pilot/calibration.yml" --run-dir "$new"
+```
 
 ### 双卡训练与逐轮同卡评测
 

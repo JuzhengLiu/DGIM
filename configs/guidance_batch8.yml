@@ -1,0 +1,4 @@
+base_config: paired_experiments.yml
+fixed_physical_batch: 8
+trainer:
+  CHECKPOINT_COARSE: true

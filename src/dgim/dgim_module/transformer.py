@@ -1,7 +1,10 @@
 import copy
+from functools import partial
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 from .linear_attention import Attention
 from einops.einops import rearrange
 from ..utils.position_encoding import RoPEPositionEncodingSine
@@ -100,6 +103,7 @@ class LocalFeatureTransformer(nn.Module):
         super(LocalFeatureTransformer, self).__init__()
 
         self.full_config = config
+        self.checkpoint_layers = False
         self.fp32 = not (config['mp'] or config['half'])
         config = config['coarse']
         self.d_model = config['d_model']
@@ -145,17 +149,19 @@ class LocalFeatureTransformer(nn.Module):
             feat1 = feat1[:, :, :mask_h1, :mask_w1]
             feature_cropped = True
 
-        for i, (layer, name) in enumerate(zip(self.layers, self.layer_names)):
+        recompute = self.checkpoint_layers and self.training and torch.is_grad_enabled()
+        for layer, name in zip(self.layers, self.layer_names):
+            # Only these LayerNorm-based encoders are replayed. Sampling and BatchNorm
+            # in the rest of DGIM execute once per training step.
+            apply_layer = partial(checkpoint, layer, use_reentrant=False) if recompute else layer
             if feature_cropped:
                 mask0, mask1 = None, None
             if name == 'self':
-                feat0 = layer(feat0, feat0, mask0, mask0)
-                feat1 = layer(feat1, feat1, mask1, mask1)
+                feat0 = apply_layer(feat0, feat0, mask0, mask0)
+                feat1 = apply_layer(feat1, feat1, mask1, mask1)
             elif name == 'cross':
-                # feat0 = layer(feat0, feat1, mask0, mask1)
-                # feat1 = layer(feat1, feat0, mask1, mask0)
-                feat0_temp = layer(feat0, feat1, mask0, mask1)
-                feat1 = layer(feat1, feat0, mask1, mask0)
+                feat0_temp = apply_layer(feat0, feat1, mask0, mask1)
+                feat1 = apply_layer(feat1, feat0, mask1, mask0)
                 feat0 = feat0_temp
             else:
                 raise KeyError

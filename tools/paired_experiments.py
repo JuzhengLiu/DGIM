@@ -20,6 +20,21 @@ from tools.teacher_sweep import archives, build_subset, read_yaml, run_lock, wri
 from tools.teacher_sweep_results import METRICS, SIGNS, SUBSETS, read_group
 
 
+def load_experiment_settings(config_file):
+    config_file = Path(config_file)
+    settings = read_yaml(config_file)
+    base_file = settings.pop("base_config", None)
+    if base_file is None:
+        return settings
+    base = read_yaml(config_file.parent / base_file)
+    for key, value in settings.items():
+        if isinstance(base.get(key), dict) and isinstance(value, dict):
+            base[key] = {**base[key], **value}
+        else:
+            base[key] = value
+    return base
+
+
 def make_arm_spec(settings, gpu, name, batch, teacher_overrides=None):
     teacher = {"ENABLED": False, "WEIGHT": 0.0}
     backbone = "RepVGG"
@@ -50,6 +65,9 @@ def make_plan(settings, gpu, calibration):
         raise ValueError("Calibration must specify this GPU and a physical batch for each candidate")
     if not all(type(b) is int and b > 0 for b in batches.values()):
         raise ValueError("Batch sizes must be positive integers")
+    fixed = settings.get("fixed_physical_batch")
+    if fixed is not None and (type(fixed) is not int or set(batches.values()) != {fixed}):
+        raise ValueError(f"All calibrated physical batches must equal fixed_physical_batch={fixed}")
     a, b = ("repvit30", "repvit14") if gpu == 0 else ("hard_negative", "student_only")
     if batches[a] != batches[b]:
         raise ValueError(f"{a} and {b} require the same measured physical batch size")
@@ -153,7 +171,7 @@ def prepare(root, gpu, path_config, config_file, calibration_file):
         write_yaml(path_snapshot, {"paths": paths})
     settings_file = root / "experiments.yml"
     if not settings_file.exists():
-        write_yaml(settings_file, read_yaml(config_file or paths["paired_experiments_config"]))
+        write_yaml(settings_file, load_experiment_settings(config_file or paths["paired_experiments_config"]))
     settings = read_yaml(settings_file)
     calibration_copy = root / "calibration.yml"
     if not calibration_copy.exists():
@@ -187,6 +205,9 @@ class Queue:
 
     def refresh_plan(self):
         replacements = self.state.get("batch_overrides", {})
+        fixed = self.settings.get("fixed_physical_batch")
+        if fixed is not None and any(batch != fixed for batch in replacements.values()):
+            raise ValueError("Saved batch overrides conflict with fixed_physical_batch; use a new run directory")
         candidates = {}
         for name, original in self.candidates.items():
             if name in replacements:
@@ -217,9 +238,9 @@ class Queue:
         bad = self.state.get("unusable_controls", {})
         while new > 0 and f"control_b{new}/screen" in bad:
             new -= 1
-        if new < 1:
-            self.state["failures"][key] = f"TrainingMemoryLimit at minimum batch: {reason}"
-            self.log(f"{key} has no lower eligible physical batch: {reason}")
+        if new < (self.settings.get("fixed_physical_batch") or 1):
+            self.state["failures"][key] = f"TrainingMemoryLimit at minimum batch {batch}: {reason}"
+            self.log(f"{key} has no lower eligible physical batch after failure at batch {batch}: {reason}")
             self.save()
             return
         previous = {n: result_name(self.arms[n]) for n in impacted}

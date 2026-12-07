@@ -127,6 +127,7 @@ _CN.TRAINER.DEVICES = 1
 _CN.TRAINER.NUM_NODES = 1
 _CN.TRAINER.ACCELERATOR = 'gpu'
 _CN.TRAINER.PRECISION = '32-true'
+_CN.TRAINER.CHECKPOINT_COARSE = False  # recompute coarse Transformer layers during backward
 _CN.TRAINER.ACCUMULATE_GRAD_BATCHES = 1
 _CN.TRAINER.EXP_NAME = None  # None selects repvit_dino, repvit, or repvgg from model settings
 _CN.TRAINER.RUN_NAME = 'run01'

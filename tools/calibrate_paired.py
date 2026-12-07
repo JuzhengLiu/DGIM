@@ -15,7 +15,7 @@ sys.path.insert(0, str(REPO))
 from src.config.paths import load_paths
 from src.datasets.bit_pairs import enumerate_training_pairs
 from tools.board_budget import run_limited
-from tools.paired_experiments import make_arm_config, make_arm_spec
+from tools.paired_experiments import load_experiment_settings, make_arm_config, make_arm_spec
 from tools.pilot_signals import read_pilot_signals
 from tools.score_training_epochs import atomic_json
 from tools.teacher_sweep import build_subset, query_gpu, read_yaml, run_lock, write_yaml
@@ -50,13 +50,20 @@ def pilot(args):
     gpu, folder = args.gpu, args.run_dir.resolve()
     folder.mkdir(parents=True, exist_ok=True)
     paths = load_paths(args.paths)
-    cfg = read_yaml(paths['paired_experiments_config'])
+    cfg = load_experiment_settings(args.config or paths['paired_experiments_config'])
+    previous = read_yaml(args.guidance_calibration) if args.guidance_calibration else None
+    if previous is not None:
+        if gpu != 1 or previous['gpu'] != 1 or cfg.get('fixed_physical_batch', 0) < 1:
+            raise ValueError('Fixed-batch guidance calibration requires GPU 1 and fixed_physical_batch in the settings')
+        if previous['subset_sha256'] != cfg['subset_sha256']:
+            raise ValueError('Previous guidance strengths belong to another training subset')
     subset = build_subset(paths['train_data_root'], cfg['subset_seed'])
     if subset['selection_sha256'] != cfg['subset_sha256']:
         raise ValueError('Pilot and production must use the same BIT manifest')
     signature = dict(gpu=gpu, settings=cfg, dataset=paths['train_data_root'], subset=cfg['subset_sha256'],
                      initializer=str(args.pilot_initializer), board=query_gpu(gpu,'uuid'),
-                     calibration_code=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+                     calibration_code=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                     reused_guidance=previous)
     identity = folder/'pilot-settings.yml'
     if identity.exists() and read_yaml(identity)!=signature:
         raise ValueError('Different pilot settings: choose a new calibration directory')
@@ -150,8 +157,24 @@ def pilot(args):
         raise RuntimeError(f'{name} did not fit at one pair')
 
     # Existing two-card batch-8 measurements exceed 29 decimal GB on this server.
-    base_batch=largest('control_b7',7)
     batches,overrides={},{}
+    if previous is not None:
+        batch=cfg['fixed_physical_batch']
+        def require_case(*values):
+            result=run_case(*values)
+            if not result['ok']:
+                raise RuntimeError(f"Physical batch {batch} failed calibration for {result['arm']}: {result['reason']}")
+        require_case(f'control_b{batch}',batch)
+        for name in cfg['guidance_finalists']:
+            weight=previous['teacher_overrides'][name]['WEIGHT']
+            require_case(name,batch,weight)
+            require_case(name,batch,weight,True)
+            batches[name]=batch
+            overrides[name]={'WEIGHT':weight}
+        require_case('student_only',batch,overrides['hard_negative']['WEIGHT'])
+        batches['student_only']=batch
+    else:
+        base_batch=largest('control_b7',7)
     if gpu==0:
         for name in cfg['backbones']:
             if name not in ('repvit30','repvit14'):
@@ -162,7 +185,7 @@ def pilot(args):
                 batches.update(repvit30=batch,repvit14=batch)
                 break
         else:raise RuntimeError('No common RepViT batch fits')
-    else:
+    elif previous is None:
         for name in cfg['guidance_finalists']:
             weight=cfg['guidance'][name]['WEIGHT']
             for batch in range(base_batch,0,-1):
@@ -195,6 +218,8 @@ if __name__=='__main__':
     cli.add_argument('--gpu',type=int,choices=(0,1))
     cli.add_argument('--run-dir',type=Path)
     cli.add_argument('--paths',type=Path)
+    cli.add_argument('--config', type=Path, help='paired experiment settings for calibration')
+    cli.add_argument('--guidance-calibration', type=Path, help='reuse measured teacher strengths and test the configured fixed physical batch')
     cli.add_argument('--pilot-initializer',type=Path,help='optional trained RepVGG for pilot sensitivity only')
     cli.add_argument('--score',nargs=3,type=Path,metavar=('WEIGHT','PAIRS','OUTPUT'))
     args=cli.parse_args()

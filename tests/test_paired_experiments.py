@@ -45,6 +45,42 @@ class PairedExperimentsTest(unittest.TestCase):
             self.assertFalse(fine["TEACHER"]["ENABLED"])
         self.assertEqual(arms["student_only"]["teacher"]["MODE"], "decision_rank_student")
 
+    def test_fixed_batch_profile_requires_measured_eight_and_inherits_base(self):
+        original = self.cfg
+        self.cfg = queue.load_experiment_settings(queue.REPO / "configs/guidance_batch8.yml")
+        self.assertEqual(self.cfg["trainer"], {**original["trainer"], "CHECKPOINT_COARSE": True})
+        self.assertEqual(self.cfg["guidance"], original["guidance"])
+        self.assertEqual(self.cfg["board_limit_gb"], original["board_limit_gb"])
+        measured = self.batches(1)
+        measured["batches"] = dict.fromkeys(measured["batches"], 8)
+        for arm in queue.make_plan(self.cfg, 1, measured):
+            for stage in ("pretrain", "finetune"):
+                cfg = queue.make_arm_config(self.cfg, arm, "test_b8", stage, 4)
+                self.assertEqual(cfg["TRAINER"]["BATCH_SIZE"], 8)
+                self.assertTrue(cfg["TRAINER"]["CHECKPOINT_COARSE"])
+        measured["batches"]["fine_windows"] = 7
+        with self.assertRaisesRegex(ValueError, "fixed_physical_batch=8"):
+            queue.make_plan(self.cfg, 1, measured)
+
+    def test_fixed_batch_oom_records_failure_and_runs_next_arm_at_same_batch(self):
+        self.cfg["fixed_physical_batch"] = 8
+        measured = self.batches(1)
+        measured["batches"] = dict.fromkeys(measured["batches"], 8)
+        engine = self.new_queue(1, measured)
+        seen = []
+        def run(arm, tier, stage, parent=None):
+            seen.append((arm["name"], stage, arm["batch"]))
+            if arm["name"] == "hard_negative":
+                raise queue.TrainingMemoryLimit("CUDA out of memory")
+        with patch.object(engine, "stage", side_effect=run):
+            engine.run_jobs([("hard_negative", "screen"), ("fine_windows", "screen")])
+        self.assertEqual(seen, [("hard_negative", "pretrain", 8), ("fine_windows", "pretrain", 8),
+                                ("fine_windows", "finetune", 8)])
+        resumed = self.new_queue(1, measured)
+        self.assertIn("minimum batch 8", resumed.state["failures"]["hard_negative/screen"])
+        self.assertIn("fine_windows/screen", resumed.state["completed"])
+        self.assertNotIn("batch_overrides", resumed.state)
+
     def test_selection_uses_matched_batch_and_only_600_on_both_stages(self):
         arms = [{"name": "A", "batch": 6, "result_name": "A__b6"}, {"name": "B", "batch": 4}]
         for name, metric, holdout in (("control_b6", .9, .9), ("A", .99, .99), ("A__b6", .88, .99),
