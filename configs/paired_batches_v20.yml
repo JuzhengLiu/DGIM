@@ -1,0 +1,14 @@
+# 固定物理 batch。达到此值的组在训练时重算粗匹配 Transformer 的激活。
+checkpoint_from_batch: 7
+gpu0:
+  inception: 8
+  pki: 7
+  faster: 8
+  mamba: 7
+  repvit30: 3
+  repvit14: 3
+gpu1:
+  hard_negative: 8
+  positive_weight: 8
+  fine_windows: 8
+  student_only: 8

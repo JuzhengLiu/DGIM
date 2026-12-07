@@ -48,10 +48,14 @@ def make_arm_spec(settings, gpu, name, batch, teacher_overrides=None):
 
 
 def make_arm_config(settings, arm, run_name, stage, epochs):
+    trainer = {**settings["trainer"], **settings[stage]}
+    profile = settings.get("batch_profile")
+    if profile and arm["batch"] >= profile["checkpoint_from_batch"]:
+        trainer["CHECKPOINT_COARSE"] = True
     return {
         "DGIM": {"BACKBONE_TYPE": arm["backbone"], "SHARED_HEAD_SEED": settings["seed"]},
         "DATASET": {"MGDPT_IMG_RESIZE": 512},
-        "TRAINER": {**settings["trainer"], **settings[stage], "STAGE": stage,
+        "TRAINER": {**trainer, "STAGE": stage,
                     "EXP_NAME": arm["name"], "RUN_NAME": run_name, "MAX_EPOCHS": epochs,
                     "SEED": settings["seed"], "BATCH_SIZE": arm["batch"]},
         "TEACHER": {**arm["teacher"], "ENABLED": stage == "pretrain" and arm["teacher"]["ENABLED"]},
@@ -60,9 +64,12 @@ def make_arm_config(settings, arm, run_name, stage, epochs):
 
 def make_plan(settings, gpu, calibration):
     names = settings["backbones"] if gpu == 0 else settings["guidance"]
-    batches = calibration["batches"]
-    if calibration["gpu"] != gpu or set(names) != set(batches):
+    if calibration["gpu"] != gpu or set(names) != set(calibration["batches"]):
         raise ValueError("Calibration must specify this GPU and a physical batch for each candidate")
+    profile = settings.get("batch_profile")
+    batches = profile["batches"] if profile else calibration["batches"]
+    if set(batches) != set(names):
+        raise ValueError("Batch profile must specify all candidates on this GPU")
     if not all(type(b) is int and b > 0 for b in batches.values()):
         raise ValueError("Batch sizes must be positive integers")
     fixed = settings.get("fixed_physical_batch")
@@ -158,7 +165,12 @@ def epoch_losses(result):
     return values
 
 
-def prepare(root, gpu, path_config, config_file, calibration_file):
+def read_batch_profile(path, gpu):
+    profile = read_yaml(path)
+    return {"batches": profile[f"gpu{gpu}"], "checkpoint_from_batch": profile["checkpoint_from_batch"]}
+
+
+def prepare(root, gpu, path_config, config_file, calibration_file, profile_file=None):
     path_snapshot = root / "paths.yml"
     first = not path_snapshot.exists()
     paths = load_paths(path_config if first else path_snapshot)
@@ -170,9 +182,16 @@ def prepare(root, gpu, path_config, config_file, calibration_file):
                      pretrain_init_checkpoint=None, finetune_init_checkpoint=None)
         write_yaml(path_snapshot, {"paths": paths})
     settings_file = root / "experiments.yml"
+    profile = read_batch_profile(profile_file, gpu) if profile_file else None
     if not settings_file.exists():
-        write_yaml(settings_file, load_experiment_settings(config_file or paths["paired_experiments_config"]))
-    settings = read_yaml(settings_file)
+        settings = load_experiment_settings(config_file or paths["paired_experiments_config"])
+        if profile:
+            settings["batch_profile"] = profile
+        write_yaml(settings_file, settings)
+    else:
+        settings = read_yaml(settings_file)
+        if profile and settings.get("batch_profile") != profile:
+            raise ValueError("Different batch profile in this run directory; use a new --run-dir")
     calibration_copy = root / "calibration.yml"
     if not calibration_copy.exists():
         if not calibration_file:
@@ -205,6 +224,8 @@ class Queue:
 
     def refresh_plan(self):
         replacements = self.state.get("batch_overrides", {})
+        if self.settings.get("batch_profile") and replacements:
+            raise ValueError("Fixed batch profiles require a run directory without batch overrides")
         fixed = self.settings.get("fixed_physical_batch")
         if fixed is not None and any(batch != fixed for batch in replacements.values()):
             raise ValueError("Saved batch overrides conflict with fixed_physical_batch; use a new run directory")
@@ -238,7 +259,8 @@ class Queue:
         bad = self.state.get("unusable_controls", {})
         while new > 0 and f"control_b{new}/screen" in bad:
             new -= 1
-        if new < (self.settings.get("fixed_physical_batch") or 1):
+        floor = batch if self.settings.get("batch_profile") else self.settings.get("fixed_physical_batch", 1)
+        if new < floor:
             self.state["failures"][key] = f"TrainingMemoryLimit at minimum batch {batch}: {reason}"
             self.log(f"{key} has no lower eligible physical batch after failure at batch {batch}: {reason}")
             self.save()
@@ -470,10 +492,11 @@ def main(gpu):
     cli.add_argument("--run-dir", type=Path, required=True)
     cli.add_argument("--paths", type=Path)
     cli.add_argument("--config", type=Path, help="experiment settings on first launch")
+    cli.add_argument("--batch-profile", type=Path, help="fixed physical batch sizes per candidate; retains calibrated teacher strengths")
     cli.add_argument("--calibration", type=Path, help="measured batch sizes and teacher settings on first launch")
     args = cli.parse_args()
     root = args.run_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
     with run_lock(root / ".queue.lock"):
-        queue = prepare(root, gpu, args.paths, args.config, args.calibration)
+        queue = prepare(root, gpu, args.paths, args.config, args.calibration, args.batch_profile)
         queue.run()

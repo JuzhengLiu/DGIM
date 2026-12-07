@@ -45,6 +45,36 @@ class PairedExperimentsTest(unittest.TestCase):
             self.assertFalse(fine["TEACHER"]["ENABLED"])
         self.assertEqual(arms["student_only"]["teacher"]["MODE"], "decision_rank_student")
 
+    def test_v20_fixed_backbone_batches_and_coarse_recompute_in_both_stages(self):
+        profile_path = queue.REPO / "configs/paired_batches_v20.yml"
+        self.cfg["batch_profile"] = queue.read_batch_profile(profile_path, 0)
+        measured = self.batches(0)
+        expected = dict(inception=8, pki=7, faster=8, mamba=7, repvit30=3, repvit14=3)
+        engine = self.new_queue(0, measured)
+        self.assertEqual({name: a["batch"] for name, a in engine.arms.items()},
+                         {**expected, "control_b8": 8, "control_b7": 7, "control_b3": 3})
+        for arm in engine.arms.values():
+            for stage in ("pretrain", "finetune"):
+                cfg = queue.make_arm_config(self.cfg, arm, "new", stage, 1)
+                self.assertEqual(cfg["TRAINER"]["BATCH_SIZE"], arm["batch"])
+                self.assertEqual(cfg["TRAINER"].get("CHECKPOINT_COARSE", False), arm["batch"] >= 7)
+        engine.lower_batch("pki", "screen", "CUDA out of memory")
+        self.assertEqual(engine.arms["pki"]["batch"], 7)
+        self.assertIn("minimum batch 7", engine.state["failures"]["pki/screen"])
+        self.assertNotIn("batch_overrides", engine.state)
+
+    def test_v20_gpu1_uses_pilot_strengths_at_batch_eight(self):
+        self.cfg["batch_profile"] = queue.read_batch_profile(queue.REPO / "configs/paired_batches_v20.yml", 1)
+        measured = self.batches(1)
+        measured["teacher_overrides"] = {name: {"WEIGHT": value} for name, value in (
+            ("hard_negative", .015), ("positive_weight", .125), ("fine_windows", .25))}
+        arms = queue.make_plan(self.cfg, 1, measured)
+        self.assertTrue(all(arm["batch"] == 8 for arm in arms))
+        self.assertEqual({a["name"]: a["teacher"]["WEIGHT"] for a in arms},
+                         dict(control_b8=0., hard_negative=.015, student_only=.015,
+                              positive_weight=.125, fine_windows=.25))
+        self.assertEqual(set(measured["batches"].values()), {6})
+
     def test_fixed_batch_profile_requires_measured_eight_and_inherits_base(self):
         original = self.cfg
         self.cfg = queue.load_experiment_settings(queue.REPO / "configs/guidance_batch8.yml")
