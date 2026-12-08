@@ -70,6 +70,8 @@ class FineMatching(nn.Module):
         # Only the discrete selection is detached. The selected feature vectors
         # below must retain gradients for the subpixel MLP and its input features.
         b_ids, i_ids, j_ids, mconf = self._select_matches(conf_matrix_fine)
+        if data.get('count_fine_windows'):
+            data['retained_windows'] = b_ids[mconf != 0].unique().numel()
 
         # 4. update with matches in original image resolution
 

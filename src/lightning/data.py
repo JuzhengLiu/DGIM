@@ -53,6 +53,8 @@ class MultiSceneDataModule(pl.LightningDataModule):
             training_stage=self.stage,
             teacher_cache_dir=self.project_paths.get("teacher_cache_dir"),
             teacher_enabled=False,
+            paired_seed=self.seed if self.config.DATASET.PAIRED_AUGMENTATION else None,
+            exposure_probability=self.config.DATASET.EXPOSURE_PROBABILITY,
         )
         manifest = self.project_paths.get("train_pairs_manifest")
         if manifest:
@@ -73,6 +75,7 @@ class MultiSceneDataModule(pl.LightningDataModule):
         self.train_dataset.set_teacher_enabled(
             self.teacher_enabled and self.teacher_start_epoch <= epoch < self.teacher_stop_epoch
         )
+        self.train_dataset.epoch = epoch
         # Fresh workers observe the epoch's cache setting. The epoch seed also
         # prevents a resumed loader from restarting the epoch-zero shuffle.
         generator = torch.Generator().manual_seed(self.seed + epoch)

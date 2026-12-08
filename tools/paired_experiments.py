@@ -294,13 +294,19 @@ class Queue:
     def save(self):
         write_yaml(self.root / "state.yml", self.state)
 
+    def stage_config(self, arm, stage, end):
+        return make_arm_config(self.settings, arm, self.root.name, stage, end)
+
+    def after_epoch(self, arm, tier, stage, epoch, checkpoint):
+        """Additional measurements registered by a study at selected epochs."""
+
     def stage(self, arm, tier, stage, parent=None):
         name = experiment_name(result_name(arm), tier, stage)
         work = self.root / name
         work.mkdir(exist_ok=True)
         end = self.settings[tier][stage]
         cfg = work / f"{tier}_{stage}.yml"
-        write_yaml(cfg, make_arm_config(self.settings, {**arm, "name": name}, self.root.name, stage, end))
+        write_yaml(cfg, self.stage_config({**arm, "name": name}, stage, end))
         ckpts = Path(self.paths["checkpoint_dir"]) / name / stage / self.root.name
         available = archives(ckpts)
         for epoch in range(1, end + 1):
@@ -345,6 +351,7 @@ class Queue:
                     and previous["checkpoint"] == str(checkpoint) and previous["zip_sha256"] == self.test_hash
                     and previous["checkpoint_mtime_ns"] == checkpoint.stat().st_mtime_ns):
                 publish_epoch_workbook(self.root, required=metrics_path)
+                self.after_epoch(arm, tier, stage, epoch, checkpoint)
                 continue
             start = time.monotonic()
             rec = score_one(checkpoint, self.paths["ablation_test_zip"], metrics_path, self.test_hash,
@@ -355,6 +362,7 @@ class Queue:
                 rec.update(json.loads(receipt.read_text(encoding="utf-8")))
             atomic_json(metrics_path, rec)
             publish_epoch_workbook(self.root, required=metrics_path)
+            self.after_epoch(arm, tier, stage, epoch, checkpoint)
             self.log(f"{name} {stage} e{epoch}: 890 pairs, Pre {rec['metrics']['pre']:.2%}, "
                      f"NCM {rec['metrics']['ncm']:.2f}")
         return available[end]

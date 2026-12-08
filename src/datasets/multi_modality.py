@@ -7,10 +7,34 @@ import cv2
 import random
 import numpy as np
 from pathlib import Path
+from contextlib import contextmanager
 
 from src.config.paths import load_paths, resolve_path
 from src.datasets.preprocessing import enumerate_training_pairs, prepare_gray_image, read_clean_gray
 from src.teacher.cache import TeacherCache
+
+
+@contextmanager
+def paired_sample_rng(seed):
+    # Albumentations 1.3 uses the global Python/NumPy streams. Scope them to a
+    # single pair so model RNG and loader order never change its augmentations.
+    python_state, numpy_state = random.getstate(), np.random.get_state()
+    try:
+        random.seed(seed)
+        np.random.seed(seed % (2**32))
+        yield
+    finally:
+        random.setstate(python_state)
+        np.random.set_state(numpy_state)
+
+
+def single_view_exposure(data, rng, probability):
+    """Monotone dimming preserves the homography and keeps padded pixels zero."""
+    apply = rng.random() < probability
+    if apply:
+        key = "image" + str(rng.randrange(2))
+        data[key] = data[key].pow(rng.uniform(1.2, 2.0)) * rng.uniform(0.45, 0.8)
+    data["exposure_applied"] = apply
 
 
 class MultiModality(Dataset):
@@ -26,7 +50,9 @@ class MultiModality(Dataset):
                  training_stage='pretrain',
                  teacher_cache_dir=None,
                  teacher_enabled=False,
-                 coarse_scale=0.125):
+                 coarse_scale=0.125,
+                 paired_seed=None,
+                 exposure_probability=0.0):
         """
         Read BIT image pairs and apply the selected DGIM training stage.
 
@@ -46,6 +72,11 @@ class MultiModality(Dataset):
         if training_stage not in {'pretrain', 'finetune'}:
             raise ValueError("training_stage must be 'pretrain' or 'finetune'.")
         self.training_stage = training_stage
+        self.paired_seed = paired_seed
+        self.epoch = 0
+        self.exposure_probability = exposure_probability if training_stage == 'pretrain' else 0.0
+        if not 0 <= self.exposure_probability <= 1:
+            raise ValueError('EXPOSURE_PROBABILITY must be in [0,1].')
         self.dataset = []
         self.build_dataset()
 
@@ -102,6 +133,15 @@ class MultiModality(Dataset):
         return len(self.dataset)
 
     def __getitem__(self, idx):
+        sample_seed = None
+        if self.paired_seed is not None:
+            sample_seed = self.paired_seed * 1000000007 + self.epoch * 1000003 + idx
+        if sample_seed is not None and self.training_stage == "finetune":
+            with paired_sample_rng(sample_seed):
+                return self._read_pair(idx, sample_seed)
+        return self._read_pair(idx, sample_seed)
+
+    def _read_pair(self, idx, sample_seed):
         item = self.dataset[idx]
 
         stylizing_option0 = stylizing_option1 = False
@@ -148,6 +188,10 @@ class MultiModality(Dataset):
                 data[f'teacher_feature{suffix}'] = feature
                 data[f'teacher_mask{suffix}'] = valid
 
+        # TeacherCache verifies the original clean gray pixels before augmentation.
+        if self.exposure_probability > 0:
+            rng = random.Random(sample_seed) if sample_seed is not None else random
+            single_view_exposure(data, rng, self.exposure_probability)
         return data
 
     def build_style_path_list(self):
@@ -221,6 +265,9 @@ class MultiModality(Dataset):
 
         if thermal_option:
             thermal_transform = BGRtoThermal()
+            if self.paired_seed is not None and hasattr(thermal_transform.hsv, 'set_random_seed'):
+                thermal_transform.hsv.set_random_seed(random.getrandbits(32))
+                thermal_transform.blur.set_random_seed(random.getrandbits(32))
             image = thermal_transform.augment_pseudo_thermal(image)
         else:
             image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)

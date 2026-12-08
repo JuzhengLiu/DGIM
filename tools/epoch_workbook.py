@@ -16,6 +16,17 @@ METRICS = ("图像对数", "Pre", "NCM", "成功图对数", "SR", "RMSE (px)")
 STAGES = {"pretrain": "预训练", "finetune": "微调"}
 GUIDANCE_STATS = ("usable_fraction", "mean_weight_change", "trusted_fraction", "window_fraction",
                   "rank_constraints", "rank_fraction")
+INTERVENTION_STATS = ("protected_pairs", "proposal_recall", "downweighted_fraction", "rescue_candidates",
+                      "rescue_points", "rescue_loss", "occupied_tiles", "exposure_fraction")
+FLOW_COUNTS = {
+    "coarse_gt": "平均粗真值数",
+    "coarse_top1_truth": "平均单向第一名粗真值数",
+    "coarse_above_truth": "平均过阈值第一名粗真值数",
+    "coarse_hits": "平均粗筛命中真值数",
+    "fine_windows": "平均进入细匹配窗口数",
+    "retained_windows": "平均产生细匹配输出的窗口数",
+    "correct_5px": "平均最终正确点数 (≤5 px)",
+}
 _published = {}
 
 
@@ -63,7 +74,9 @@ def _rows(record):
                diagnostic.get("pre_1px"), diagnostic.get("pre_3px"), diagnostic.get("coarse_recall"),
                *diagnostic.get("confidence_bin_precision", [None]*4),
                *(loss.get("guide/"+key) for key in GUIDANCE_STATS),
-               *(loss.get(key) for key in ("loss_c", "loss_f", "loss_sub")))
+               *(loss.get(key) for key in ("loss_c", "loss_f", "loss_sub")),
+               *(loss.get("guide/"+key) for key in INTERVENTION_STATS),
+               *(diagnostic.get("mean_"+key) for key in FLOW_COUNTS))
     details = []
     for label, values in sorted(record["groups"].items()):
         if label != "ALL/ALL":
@@ -78,7 +91,11 @@ def _rows(record):
               teacher.get("STOP_EPOCH") if enabled else None,
               record.get("parent"), record["checkpoint"], record.get("checkpoint_sha256"),
               record["zip_sha256"], record.get("device"), record.get("backbone"),
-              teacher.get("SHUFFLE") if enabled else None, teacher.get("START_EPOCH") if enabled else None)
+              teacher.get("SHUFFLE") if enabled else None, teacher.get("START_EPOCH") if enabled else None,
+              record.get("seed"), record.get("paired_augmentation"), record.get("exposure_probability"),
+              teacher.get("PROTECT_FACTOR") if enabled and teacher.get("MODE") in
+              ("decision_rank_protect", "decision_rank_sham") else None,
+              teacher.get("RESCUE_WEIGHT") if enabled and teacher.get("MODE") == "decision_rank_rescue" else None)
     return (record["arm"], stage != "pretrain", epoch), summary, details, config
 
 
@@ -108,7 +125,8 @@ def publish_epoch_workbook(root, required=None):
         quality = ("训练整卡峰值 (GB)", "训练秒数", "评测秒数", "总损失", "匹配损失", "教师损失",
                    "平均输出点数", "Pre ≤1px", "Pre ≤3px", "粗匹配召回", "置信度 [0,.25) Pre",
                    "置信度 [.25,.5) Pre", "置信度 [.5,.75) Pre", "置信度 [.75,1] Pre")
-        extra = (*quality, *("guide/"+key for key in GUIDANCE_STATS), "粗匹配损失", "细匹配损失", "亚像素损失")
+        extra = (*quality, *("guide/"+key for key in GUIDANCE_STATS), "粗匹配损失", "细匹配损失", "亚像素损失",
+                 *("guide/"+key for key in INTERVENTION_STATS), *FLOW_COUNTS.values())
         all_rows = _sheet(book, "逐轮结果", (*IDENTITY, *METRICS, "推理峰值显存 (GB)", *extra),
                           (30, 12, 10, 14, 13, 15, 14, 13, 14, 22, *([24]*len(extra))))
         groups = _sheet(book, "分组评测", (*IDENTITY, "数据集", "场景或模态", *METRICS),
@@ -116,8 +134,10 @@ def publish_epoch_workbook(root, required=None):
         configs = _sheet(book, "训练与权重", (*IDENTITY, "运行名", "Batch", "优化器", "教师目标",
                          "教师权重上限", "Ramp 轮数", "Stop (0-based)", "初始化权重", "被测权重",
                          "权重 SHA-256", "测试集 SHA-256", "推理 GPU", "骨干", "打乱教师",
-                         "Start (0-based)"),
-                         (30, 12, 10, 42, 10, 14, 25, 16, 14, 18, 55, 55, 68, 68, 48, 20, 14, 18))
+                         "Start (0-based)", "训练种子", "同样本同轮配对增强", "单侧曝光扰动概率",
+                         "保护图对排序系数", "补救项峰值权重"),
+                         (30, 12, 10, 42, 10, 14, 25, 16, 14, 18, 55, 55, 68, 68, 48, 20, 14, 18,
+                          14, 24, 22, 20, 20))
         for _, summary, details, config in records:
             all_rows.append(summary)
             for detail in details:
@@ -130,7 +150,10 @@ def publish_epoch_workbook(root, required=None):
                 skipped.append((str(path.relative_to(root)), error))
         formats = {"Pre": "0.00%", "NCM": "#,##0.00", "SR": "0.00%", "RMSE (px)": "0.000",
                    "推理峰值显存 (GB)": "0.00", "训练整卡峰值 (GB)": "0.00",
-                   **{name: "0.00%" for name in quality[7:]}}
+                   **{name: "0.00%" for name in quality[7:]},
+                   **{column: "#,##0.00" for column in FLOW_COUNTS.values()},
+                   **{column: "0.00%" for column in ("guide/proposal_recall", "guide/downweighted_fraction",
+                                                      "guide/exposure_fraction", "单侧曝光扰动概率")}}
         for sheet in book:
             sheet.auto_filter.ref = sheet.dimensions
             for header in sheet[1]:

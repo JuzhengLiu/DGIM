@@ -84,6 +84,8 @@ _CN.TEACHER.DIM = 384
 _CN.TEACHER.WEIGHT = 0.05  # initial experiment setting, not a measured optimum
 _CN.TEACHER.RAMP_EPOCHS = 5
 _CN.TEACHER.STOP_EPOCH = 10  # zero-based epoch 10: no teacher loss or cache reads
+_CN.TEACHER.PROTECT_FACTOR = 0.25  # multiply rank terms of designated low-recall/sham pairs
+_CN.TEACHER.RESCUE_WEIGHT = 0.005  # peak coefficient for near-threshold positive rescue
 
 ##############  Dataset  ##############
 _CN.DATASET = CN()
@@ -115,6 +117,8 @@ _CN.DATASET.MIN_OVERLAP_SCORE_TEST = 0.0
 _CN.DATASET.MGDPT_IMG_RESIZE = None
 _CN.DATASET.MGDPT_IMG_PAD = True
 _CN.DATASET.MGDPT_DF = 8
+_CN.DATASET.PAIRED_AUGMENTATION = False
+_CN.DATASET.EXPOSURE_PROBABILITY = 0.0  # chance of reducing exposure in one pretraining view
 
 ##############  Trainer  ##############
 _CN.TRAINER = CN()

@@ -65,6 +65,35 @@ class EpochWorkbookTests(unittest.TestCase):
             self.assertEqual(book["评测文件异常"].max_row, 2)
             book.close()
 
+    def test_v21_guidance_configuration_and_flow_means(self):
+        new = self.score("B6_b8/metrics/pretrain-e005.json", "B6_b8", "pretrain", 5)
+        old = self.score("B6_b8/metrics/pretrain-e001.json", "B6_b8", "pretrain", 1)
+        data = json.loads(new.read_text())
+        data["teacher"].update(MODE="decision_rank_rescue", RESCUE_WEIGHT=.005, PROTECT_FACTOR=.25)
+        data.update(seed=66, paired_augmentation=True, exposure_probability=0,
+                    epoch_losses={"guide/rescue_points": 1.5, "guide/rescue_loss": 2.3,
+                                  "guide/exposure_fraction": 0},
+                    diagnostics={"mean_coarse_top1_truth": 25.75, "mean_coarse_above_truth": 22.5,
+                                 "mean_coarse_hits": 21, "mean_fine_windows": 72.6,
+                                 "mean_retained_windows": 50.8, "mean_correct_5px": 24.8})
+        new.write_text(json.dumps(data), encoding="utf-8")
+        book = load_workbook(publish_epoch_workbook(self.root, required=old))
+        self.addCleanup(book.close)
+        summary, configs = book["逐轮结果"], book["训练与权重"]
+        values = {cell.value: summary.cell(3, cell.column) for cell in summary[1]}
+        self.assertEqual(values["guide/rescue_points"].value, 1.5)
+        self.assertEqual(values["guide/rescue_loss"].value, 2.3)
+        self.assertEqual(values["guide/exposure_fraction"].number_format, "0.00%")
+        self.assertEqual(values["平均进入细匹配窗口数"].value, 72.6)
+        self.assertEqual(values["平均过阈值第一名粗真值数"].value, 22.5)
+        self.assertIsNone(summary.cell(2, values["平均过阈值第一名粗真值数"].column).value)
+        by_header = dict(zip(next(configs.values), list(configs.values)[2]))
+        self.assertEqual(by_header["训练种子"], 66)
+        self.assertIs(by_header["同样本同轮配对增强"], True)
+        self.assertEqual(by_header["单侧曝光扰动概率"], 0)
+        self.assertEqual(by_header["补救项峰值权重"], .005)
+        self.assertIsNone(by_header["保护图对排序系数"])
+
     def test_failed_publication_keeps_previous_workbook(self):
         target = publish_epoch_workbook(self.root)
         before = target.read_bytes()

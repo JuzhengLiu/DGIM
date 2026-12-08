@@ -1,9 +1,10 @@
 from .backbone import RepVGG_8_2_align
+from .coarse_studies import STUDY_STAGES
 from .experimental import BLOCKS, CoarseCNN
 from .repvit import RepViT_8_2
 
 
-BACKBONE_NAMES = {name.lower(): name for name in ('RepVGG', 'RepViT', 'RepViT14', *BLOCKS)}
+BACKBONE_NAMES = {name.lower(): name for name in ('RepVGG', 'RepViT', 'RepViT14', *BLOCKS, *STUDY_STAGES)}
 
 
 def build_backbone(config):
@@ -19,4 +20,6 @@ def build_backbone(config):
         return RepViT_8_2(config['backbone'], coarse_blocks=14)
     if config['backbone_type'] in BLOCKS:
         return CoarseCNN(config['backbone'], BLOCKS[config['backbone_type']])
+    if config['backbone_type'] in STUDY_STAGES:
+        return CoarseCNN(config['backbone'], stage_factory=STUDY_STAGES[config['backbone_type']])
     raise ValueError(f"DGIM.BACKBONE_TYPE {config['backbone_type']} not supported.")

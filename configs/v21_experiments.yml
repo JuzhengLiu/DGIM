@@ -1,0 +1,32 @@
+# v21 BIT 固定 1/3 清单，训练分组及选型口径。
+base_config: paired_experiments.yml
+trainer: {CHECKPOINT_COARSE: true}
+study_dataset: {PAIRED_AUGMENTATION: true}
+minimum_batch: 7
+validation_success_tolerance: 1
+optional_time_margin: 1.15
+ranking: [pretrain_coarse_recall, finetune_pre_1px, stress_sr, finetune_pre, finetune_ncm]
+gpu0:
+  A0: {backbone: RepVGG}
+  A1: {backbone: InceptionNeXt}
+  A2: {backbone: InceptionWide}
+  A3: {backbone: InceptionShort}
+  A4: {backbone: InceptionSquare}
+  A5: {backbone: InceptionLocalTail}
+  A6: {backbone: InceptionScale}
+  A7: {backbone: StripNet}
+  A8: {backbone: MogaNet}
+  A9: {backbone: LSNet}
+gpu1:
+  B0: {backbone: RepVGG}
+  B1: {backbone: RepVGG, mode: decision_rank}
+  B2: {backbone: InceptionNeXt}
+  B3: {backbone: InceptionNeXt, mode: decision_rank}
+  B4: {backbone: RepVGG, mode: decision_rank_protect}
+  B5: {backbone: RepVGG, mode: decision_rank_sham}
+  B6: {backbone: RepVGG, mode: decision_rank_rescue}
+  B7: {backbone: RepVGG, mode: decision_rank_grid}
+  B8: {backbone: RepVGG, exposure: 0.25}
+  B9: {backbone: RepVGG, mode: decision_rank, exposure: 0.25}
+  B10: {backbone: InceptionNeXt, transfer_from: [B4, B6, B7]}
+decision_schedule: {WEIGHT: 0.015, START_EPOCH: 2, RAMP_EPOCHS: 3, STOP_EPOCH: 8, PROTECT_FACTOR: 0.25, RESCUE_WEIGHT: 0.005}

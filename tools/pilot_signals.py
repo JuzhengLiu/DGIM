@@ -27,7 +27,7 @@ def read_pilot_signals(event_dir, mode=None):
         if name not in result:
             raise ValueError(f"Missing pilot scalar {name} in {event_dir}")
     if not mode or mode == "off":
-        if any(k.startswith("guide/") for k in result) or result["train/epoch_loss_teacher"] != 0:
+        if any(k.startswith("guide/") and k != "guide/exposure_fraction" for k in result) or result["train/epoch_loss_teacher"] != 0:
             raise ValueError(f"Disabled teacher active in {event_dir}")
         return result
     required = {

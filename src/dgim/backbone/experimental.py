@@ -23,13 +23,14 @@ def init_conv(module):
             nn.init.zeros_(module.bias)
 
 
-def channel_mlp(width):
-    return nn.Sequential(nn.Conv2d(width, 3 * width, 1), nn.GELU(),
-                         nn.Conv2d(3 * width, width, 1))
+def channel_mlp(width, hidden=None):
+    hidden = 3 * width if hidden is None else hidden
+    return nn.Sequential(nn.Conv2d(width, hidden, 1), nn.GELU(),
+                         nn.Conv2d(hidden, width, 1))
 
 
 class InceptionNeXtBlock(nn.Module):
-    def __init__(self, width):
+    def __init__(self, width, hidden=None, layer_scale=1e-6):
         super().__init__()
         branch = width // 8
         self.splits = (width - 3 * branch, branch, branch, branch)
@@ -37,8 +38,8 @@ class InceptionNeXtBlock(nn.Module):
         self.horizontal = nn.Conv2d(branch, branch, (1, 11), padding=(0, 5), groups=branch)
         self.vertical = nn.Conv2d(branch, branch, (11, 1), padding=(5, 0), groups=branch)
         self.norm = nn.BatchNorm2d(width)
-        self.mlp = channel_mlp(width)
-        self.scale = nn.Parameter(torch.full((width, 1, 1), 1e-6))
+        self.mlp = channel_mlp(width, hidden)
+        self.scale = nn.Parameter(torch.full((width, 1, 1), layer_scale))
 
     def forward(self, x):
         skip, square, horizontal, vertical = x.split(self.splits, dim=1)
@@ -124,7 +125,7 @@ BLOCKS = {'InceptionNeXt': InceptionNeXtBlock, 'PKIv2': PolyKernelBlock,
 
 
 class CoarseCNN(nn.Module):
-    def __init__(self, config, block):
+    def __init__(self, config, block=None, *, stage_factory=None):
         super().__init__()
         if tuple(config['block_dims']) != (128, 196, 256):
             raise ValueError('The experimental DGIM pyramids require BLOCK_DIMS=[128,196,256].')
@@ -136,11 +137,22 @@ class CoarseCNN(nn.Module):
         self.output = nn.Sequential(nn.Conv2d(384, 256, 1, bias=False), nn.BatchNorm2d(256))
         # Initialize shared modules before consuming the block-specific RNG stream.
         self.apply(init_conv)
-        self.blocks = nn.Sequential(*(block(384) for _ in range(8)))
-        self.blocks.apply(init_conv)
+        self.recompute_blocks = stage_factory is not None
+        if stage_factory is None:
+            self.blocks = nn.Sequential(*(block(384) for _ in range(8)))
+            self.blocks.apply(init_conv)
+        else:
+            self.blocks = stage_factory(384)
 
     def forward(self, x):
         x1 = self.half_res(x)
         x2 = self.quarter_res(x1)
-        coarse = self.output(self.blocks(self.down(x2)))
+        x = self.down(x2)
+        if self.recompute_blocks and self.training and torch.is_grad_enabled():
+            from .coarse_studies import checkpoint_block
+            for block in self.blocks:
+                x = checkpoint_block(block, x)
+        else:
+            x = self.blocks(x)
+        coarse = self.output(x)
         return {'feats_c': coarse, 'feats_f': None, 'feats_x2': x2, 'feats_x1': x1}

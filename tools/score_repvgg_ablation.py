@@ -74,8 +74,8 @@ def read_gray(archive, path):
     return torch.from_numpy(gray).float().div_(255)[None, None].to("cuda:0", dtype=torch.float16)
 
 
-def coarse_recall_counts(batch, transform):
-    """Intersection with the union of both rounded, in-bounds homography maps."""
+def coarse_truth(batch, transform):
+    """Union of both rounded, in-bounds homography maps in resized image coordinates."""
     h0, w0 = batch["hw0_c"]
     h1, w1 = batch["hw1_c"]
     stride = batch["hw0_i"][0] // h0
@@ -91,8 +91,33 @@ def coarse_recall_counts(batch, transform):
     i, j = warp(h0, w0, h1, w1, transform)
     rj, ri = warp(h1, w1, h0, w0, np.linalg.inv(transform))
     gt = np.union1d(i*(h1*w1)+j, ri*(h1*w1)+rj)
+    if 'mask0' in batch:
+        m0 = batch['mask0'][0].flatten().cpu().numpy()
+        m1 = batch['mask1'][0].flatten().cpu().numpy()
+        gt = gt[m0[gt // (h1*w1)] & m1[gt % (h1*w1)]]
+    return gt
+
+
+def coarse_recall_counts(batch, transform):
+    gt = coarse_truth(batch, transform)
+    h1, w1 = batch['hw1_c']
     pred = batch["i_ids"].cpu().numpy() * (h1*w1) + batch["j_ids"].cpu().numpy()
     return int(np.intersect1d(gt, pred).size), int(gt.size)
+
+
+def matching_diagnostics(batch, transform, threshold):
+    gt = coarse_truth(batch, transform)
+    n1 = int(np.prod(batch['hw1_c']))
+    forward = batch['conf_matrix_0_to_1'][0]
+    reverse = batch['conf_matrix_1_to_0'][0]
+    i, j = (torch.as_tensor(ids, device=forward.device) for ids in divmod(gt, n1))
+    f, r = forward[i,j], reverse[i,j]
+    top0, top1 = f == forward.amax(1)[i], r == reverse.amax(0)[j]
+    above = (top0 & (f > threshold)) | (top1 & (r > threshold))
+    predicted = batch['i_ids'].cpu().numpy()*n1 + batch['j_ids'].cpu().numpy()
+    return dict(coarse_gt=len(gt), coarse_top1_truth=int((top0 | top1).sum()),
+                coarse_above_truth=int(above.sum()), coarse_hits=int(np.intersect1d(gt, predicted).size),
+                fine_windows=int(predicted.size), retained_windows=int(batch.get('retained_windows',0)))
 
 
 @torch.inference_mode()
@@ -105,7 +130,8 @@ def score(checkpoint, archive, truth, diagnostics=None):
         if path.parent != previous:
             reference = read_gray(archive, path.parent / "00.PNG")
             previous = path.parent
-        batch = {"image0": reference, "image1": read_gray(archive, path.with_suffix(".PNG"))}
+        batch = {"image0": reference, "image1": read_gray(archive, path.with_suffix(".PNG")),
+                 "count_fine_windows": diagnostics is not None}
         matcher(batch)
         transform = np.load(io.BytesIO(archive.read(str(path))), allow_pickle=False)
         diagnostic = {} if diagnostics is not None else None
@@ -114,15 +140,16 @@ def score(checkpoint, archive, truth, diagnostics=None):
                               batch["mconf_f"].float().cpu().numpy(),
                               transform, diagnostic)
         if diagnostics is not None:
-            hits, valid = coarse_recall_counts(batch, transform)
-            diagnostic.update(coarse_hits=hits, coarse_gt=valid)
+            diagnostic.update(matching_diagnostics(batch, transform, matcher.coarse_matching.thr))
             diagnostics.setdefault("per_pair", {})[str(path)] = diagnostic
         groups[subset, group].append(result)
         groups[subset, "ALL"].append(result)
         groups["ALL", "ALL"].append(result)
     if diagnostics is not None:
         pairs = list(diagnostics["per_pair"].values())
-        diagnostics["mean_matches"] = float(np.mean([p["matches"] for p in pairs]))
+        for key in ("matches", "coarse_gt", "coarse_top1_truth", "coarse_above_truth", "coarse_hits",
+                    "fine_windows", "retained_windows", "correct_5px"):
+            diagnostics["mean_"+key] = float(np.mean([p[key] for p in pairs]))
         for threshold in (1, 3):
             diagnostics[f"pre_{threshold}px"] = float(np.mean([
                 p[f"correct_{threshold}px"] / max(p["matches"], 1) for p in pairs]))

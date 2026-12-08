@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from einops.einops import rearrange
-from src.losses.decision_guidance import guide_windows, rank_loss
+from src.losses.decision_guidance import PROTECTION_MODES, RANK_MODES, guide_windows, rank_loss, rescue_loss, set_protection_weights
 
 INF = 1e9
 
@@ -109,8 +109,11 @@ class CoarseMatching(nn.Module):
 
         # predict coarse matches from conf_matrix
         data.update(**self.get_coarse_match(conf_matrix_0_to_1, conf_matrix_1_to_0, data))
-        if self.training and data.get('guide_mode') in ('decision_rank', 'decision_rank_student'):
+        if self.training and data.get('guide_mode') in RANK_MODES:
             data['decision_rank_loss'] = rank_loss(data, feat_c0, feat_c1, self.temperature)
+            if data['guide_mode'] == 'decision_rank_rescue':
+                data['decision_rescue_loss'] = rescue_loss(data, feat_c0, feat_c1, self.temperature,
+                                                         self.thr, self.border_rm)
 
     @torch.no_grad()
     def get_coarse_match(self, conf_matrix_0_to_1, conf_matrix_1_to_0, data):
@@ -155,6 +158,8 @@ class CoarseMatching(nn.Module):
 
         # 2. find all valid coarse matches
         b_ids, i_ids, j_ids = mask.nonzero(as_tuple=True)
+        if self.training and data.get('guide_mode') in PROTECTION_MODES:
+            set_protection_weights(data, b_ids, i_ids, j_ids)
 
         mconf = torch.maximum(conf_matrix_0_to_1[b_ids, i_ids, j_ids],
                               conf_matrix_1_to_0[b_ids, i_ids, j_ids])

@@ -4,11 +4,59 @@ import torch
 import torch.nn.functional as F
 
 
-DECISION_MODES = ("decision_rank", "decision_rank_student", "decision_focal", "decision_windows")
+PROTECTION_MODES = ("decision_rank_protect", "decision_rank_sham")
+RANK_MODES = ("decision_rank", "decision_rank_student", *PROTECTION_MODES,
+              "decision_rank_rescue", "decision_rank_grid")
+DECISION_MODES = (*RANK_MODES, "decision_focal", "decision_windows")
 
 
 def _tiles(b, source, height, width):
     return b * 16 + (source // width * 4 // height) * 4 + (source % width * 4 // width)
+
+
+def _within_group_rank(groups, generator):
+    """Random order within each group; ranks are returned in input order."""
+    n = groups.numel()
+    shuffled = torch.randperm(n, device=groups.device, generator=generator)
+    order = shuffled[groups[shuffled].argsort(stable=True)]
+    counts = groups[order].unique_consecutive(return_counts=True)[1]
+    ranks = torch.empty_like(groups)
+    ranks[order] = torch.arange(n, device=groups.device) - (counts.cumsum(0) - counts).repeat_interleave(counts)
+    return ranks
+
+
+def _balanced_pick(groups, limit, generator, priority=None):
+    """Take one from each occupied region before taking a second; break ties randomly."""
+    n = len(groups)
+    if priority is None:
+        priority = torch.zeros_like(groups)
+    rank = _within_group_rank(priority * 16 + groups, generator)
+    key = (priority * (n + 1) + rank) * (n + 1)
+    key += torch.randperm(n, device=groups.device, generator=generator)
+    return key.argsort()[:limit]
+
+
+@torch.no_grad()
+def set_protection_weights(data, b, i, j):
+    """Measure recall of the actual inference proposals before any training subsampling."""
+    n = data["conf_matrix_gt"].shape[0]
+    totals = torch.bincount(data["spv_b_ids"], minlength=n)
+    correct = data["conf_matrix_gt"][b, i, j].bool()
+    hits = torch.bincount(b[correct], minlength=n)
+    recall = hits.float() / totals.clamp_min(1)
+    valid = torch.where(totals > 0)[0]
+    weights = torch.ones_like(recall)
+    if len(valid) > 1 and recall[valid].min() != recall[valid].max():
+        # Use a separate stream so the sham doesn't change any mined negatives.
+        rng = torch.Generator(device=b.device).manual_seed(data["guide_generator"].initial_seed() + 65497)
+        shuffled = valid[torch.randperm(len(valid), device=b.device, generator=rng)]
+        low = shuffled[recall[shuffled].argsort(stable=True)[:max(1, len(valid) // 4)]]
+        if data["guide_mode"] == "decision_rank_sham":
+            low = shuffled[:len(low)]
+        weights[low] = data["guide_protect_factor"]
+    data["rank_pair_weights"] = weights
+    data["guide_stats"] = {"protected_pairs": (weights < 1).float().sum(),
+                           "proposal_recall": hits.sum().float() / totals.sum().clamp_min(1)}
 
 
 def _shuffle_within(values, groups, valid, generator):
@@ -119,6 +167,7 @@ def _mine(data, view, probabilities):
     nh, nw = data[f"hw{1-view}_c"]
     generator = data["guide_generator"]
     with_teacher = data["guide_mode"] != "decision_rank_student"
+    stratified = data["guide_mode"] == "decision_rank_grid"
     grids = (_teacher_grid(data,view), _teacher_grid(data,1-view)) if with_teacher else None
     output = []
     possible = 0
@@ -127,7 +176,13 @@ def _mine(data, view, probabilities):
         available = (batches == batch_idx).nonzero(as_tuple=True)[0]
         if not len(available):
             continue
-        chosen = torch.randperm(len(available), device=src.device, generator=generator)[:128]
+        if stratified:
+            # Forward/reverse GT union can give an anchor two legitimate target cells.
+            available = available[_within_group_rank(src[available], generator) == 0]
+            tiles = _tiles(torch.zeros_like(available), src[available], h, w)
+            chosen = _balanced_pick(tiles, 128, generator)
+        else:
+            chosen = torch.randperm(len(available), device=src.device, generator=generator)[:128]
         selected = available[chosen]
         i, j = src[selected], dst[selected]
         b = batches[selected]
@@ -150,7 +205,11 @@ def _mine(data, view, probabilities):
         accepted.append(len(row))
         # Cap real, shuffled and student-only variants at the same pair budget.
         if len(row) > 128:
-            pick = torch.randperm(len(row), device=i.device, generator=generator)[:128]
+            if stratified:
+                tiles = _tiles(torch.zeros_like(row), i[row], h, w)
+                pick = _balanced_pick(tiles, 128, generator, _within_group_rank(row, generator))
+            else:
+                pick = torch.randperm(len(row), device=i.device, generator=generator)[:128]
             row, col = row[pick], col[pick]
         output.append((b[row],i[row],j[row],negatives[row,col]))
     if not output:
@@ -166,16 +225,91 @@ def rank_loss(data, feat0, feat1, temperature):
     """
     loss = feat0.new_zeros((),dtype=torch.float32)
     count = accepted = 0
+    weighted_count = loss.new_zeros(())
+    occupied = 0
     possible = loss.new_zeros(())
     for view,(source,target) in enumerate(((feat0,feat1),(feat1,feat0))):
         prob = (data["conf_matrix_0_to_1"] if view == 0
                 else data["conf_matrix_1_to_0"].transpose(1,2))
         (b,i,j,neg), candidates, trusted = _mine(data, view, prob.detach())
         log_odds = (source[b,i].float() * (target[b,neg].float()-target[b,j].float())).sum(-1) / temperature
-        loss = loss + F.softplus(log_odds + 0.2).sum()
+        terms = F.softplus(log_odds + 0.2)
+        if "rank_pair_weights" in data:
+            weights = data["rank_pair_weights"][b]
+            terms = terms * weights
+            weighted_count += weights.sum()
+        if data["guide_mode"] == "decision_rank_grid":
+            occupied += _tiles(b, i, *data[f"hw{view}_c"]).unique().numel()
+        loss = loss + terms.sum()
         possible += candidates
         accepted += trusted
         count += len(b)
-    data["guide_stats"] = {"rank_constraints": loss.new_tensor(float(count)),
-                           "rank_fraction": accepted / possible.clamp_min(1)}
+    stats = data.setdefault("guide_stats", {})
+    stats.update(rank_constraints=loss.new_tensor(float(count)), rank_fraction=accepted / possible.clamp_min(1))
+    if "rank_pair_weights" in data:
+        stats["downweighted_fraction"] = (count - weighted_count) / max(1, count)
+    if data["guide_mode"] == "decision_rank_grid":
+        stats["occupied_tiles"] = loss.new_tensor(occupied / (2 * feat0.shape[0]))
+    return loss / max(1,count)
+
+
+def _interior(data, view, b, idx, border):
+    h, w = data[f"hw{view}_c"]
+    if f"mask{view}" in data:
+        valid = data[f"mask{view}"].bool()
+        height = valid.any(dim=2).sum(dim=1)[b]
+        width = valid.any(dim=1).sum(dim=1)[b]
+    else:
+        height, width = h, w
+    y, x = idx // w, idx % w
+    return (y >= border) & (x >= border) & (y < height-border) & (x < width-border)
+
+
+@torch.no_grad()
+def _rescue_candidates(data, view, prob, threshold, border):
+    b, i, j = [data[k] for k in ("spv_b_ids", "spv_i_ids", "spv_j_ids")]
+    if view:
+        i, j = j, i
+    score = prob[b, i, j]
+    top = prob.amax(2)[b, i]
+    eligible = ((score >= 0.5 * threshold) & (score < threshold) & (score == top)
+                & _interior(data,view,b,i,border) & _interior(data,1-view,b,j,border))
+    b,i,j = b[eligible],i[eligible],j[eligible]
+    grids = (_teacher_grid(data,view),_teacher_grid(data,1-view))
+    usable = torch.zeros_like(b, dtype=torch.bool)
+    for start in range(0,len(b),256):
+        s = slice(start,start+256)
+        margins, ok = _reference_quality(data,b[s],i[s],j[s],view,grids)
+        usable[s] = ok & (margins > 0.02)
+    b,i,j = b[usable],i[usable],j[usable]
+    keep = []
+    for bi in range(prob.shape[0]):
+        positions = torch.where(b == bi)[0]
+        tiles = _tiles(torch.zeros_like(positions), i[positions], *data[f"hw{view}_c"])
+        # At most one candidate per tile, hence at most 16 per image/direction.
+        keep.append(positions[_within_group_rank(tiles,data["guide_generator"]) == 0])
+    keep = torch.cat(keep)
+    return (b[keep],i[keep],j[keep]), len(b)
+
+
+def rescue_loss(data, feat0, feat1, temperature, threshold, border):
+    """Recompute only selected log-softmax rows so gradients don't retain extra dense matrices."""
+    import math
+    loss = feat0.new_zeros((),dtype=torch.float32)
+    count = candidates = 0
+    for view,(src,dst) in enumerate(((feat0,feat1),(feat1,feat0))):
+        prob = data["conf_matrix_0_to_1"] if view == 0 else data["conf_matrix_1_to_0"].transpose(1,2)
+        (b,i,j), eligible = _rescue_candidates(data,view,prob.detach(),threshold,border)
+        candidates += eligible
+        count += len(b)
+        for bi in range(src.shape[0]):
+            sel = b == bi
+            query = src[bi,i[sel]]
+            logits = (query.float() @ dst[bi].float().T) / temperature
+            if f"mask{1-view}" in data:
+                logits = logits.masked_fill(~data[f"mask{1-view}"][bi].bool().flatten(), -1e9)
+            truth_score = logits.log_softmax(-1).gather(1,j[sel,None]).flatten()
+            loss = loss + F.relu(math.log(threshold) - truth_score).sum()
+    data["guide_stats"].update(rescue_candidates=loss.new_tensor(float(candidates)),
+                               rescue_points=loss.new_tensor(float(count)))
     return loss / max(1,count)

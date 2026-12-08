@@ -1,6 +1,50 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v20**。实验采用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v21**。实验采用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+
+### v21 双卡实验与续跑
+
+两张卡各有一个串行队列。训练使用同一份 2,409 / 7,227 对 BIT 清单、种子 66、512×512 灰度输入、FP32 和 CAdamW。学生从头训练，同种骨干共享匹配头初值，增强按样本和轮次配对。每轮独立保存权重，在训练所在的 GPU 上评测完整 890 对。[实验分组](configs/v21_experiments.yml) · [基础日程](configs/paired_experiments.yml) · [路径配置](configs/paths.yml)
+
+| GPU | 所有短程组均预训练 10 轮，从第 10 轮微调 4 轮 | 长程续训 |
+|---|---|---|
+| 0，骨干 | A0 RepVGG、A1 InceptionNeXt、A2 等参宽化版、A3 短核、A4 方核、A5 末两块短核、A6 残差缩放、A7 StripNet、A8 MogaNet、A9 LSNet | A0–A2，A7–A9 选二，A3–A6 选一；有预算时再延长剩余新骨干 |
+| 1，教师 | B0/B1 RepVGG、B2/B3 InceptionNeXt，分别关闭和开启原难负例排序；B4 困难图对保护、B5 随机保护对照、B6 临界真点置信度补救、B7 空间分格采样、B8/B9 单侧弱光增强与教师交叉、B10 将选中机制移至 InceptionNeXt | B0–B3，B4/B6/B7 中选定的原组和 B10 |
+
+长程将同一次预训练从第 10 轮续至第 18 轮，从第 18 轮重新开始 8 轮微调。教师使用冻结的 DINOv3 ConvNeXt-Large 干净图像缓存，作用在预训练第 3–8 轮，排序项峰值权重 0.015。B4 将同批粗召回最低四分之一的额外排序项乘 0.25，B5 随机选同样数量的图对。B6 的补救项峰值权重为 0.005。B7 将排序锚点分配到 4×4 格。B8/B9 以 0.25 概率在一侧学生图像上施加相同分布的光照扰动。所有微调关闭教师。
+
+另有 15 个整目录、135 对 BIT 图像用于选型。固定 P10、P10→F4、P18、P18→F2 和 P18→F8 五个终点测试同一批原图和单侧弱光图，按目录等权。晋级先检验短程微调末轮与同批量基线的差异，要求成功对数净损失最多 1 对，Pre 和 NCM 均不下降。再综合预训练粗召回、微调 1 px 精度、弱光 SR 等指标排序。B10 若无达线候选，默认迁移 B4 并标为探索性。890 对的逐轮结果用于报告。
+
+在服务器已有会话中，查看卡 0 用 `tmux attach -t xipipei:backbones-v21`，卡 1 用 `tmux attach -t xipipei:guidance-v21`。以下命令用于在运行目录中复现或接续队列。进入仓库，激活 `ljz`，在各自 tmux 窗口的 Bash 中执行。GPU 0 和 GPU 1 分别设置下面一行。
+
+```bash
+# GPU 0 窗口
+gpu=0; run=../DGIM_outputs/training/v21_seed66_20261208_backbones
+# GPU 1 窗口
+gpu=1; run=../DGIM_outputs/training/v21_seed66_20261208_guidance
+```
+
+首次运行先校准，两阶段均做真实更新、验证干预及显存，再测 12 对原图与对应弱光图。优先 batch 8，校准目标为整卡不超过 28.35 GB，训练保护线为 28.85 GB。需要 batch 7 时同卡补齐相同物理批量的基线。校准 GPU 1 可追加 `--repvgg-pilot-init 文件 --inception-pilot-init 文件`，给排序与置信度补救提供已有同骨干的粗匹配预测。这两个参数只影响校准。保留此前校准文件时，接续实验直接执行正式队列命令。
+
+```bash
+mkdir -p "$run/pilot"
+set -o pipefail
+python -u tools/calibrate_v21.py --gpu "$gpu" --run-dir "$run/pilot" 2>&1 | tee -a "$run/pilot-tmux.txt"
+```
+
+校准后可用一个物理批量验证预训练第 1 轮、恢复到第 2 轮、再载入第 2 轮独立微调的全流程。检查会核对三份逐轮评测、Excel、CAdamW 步数和微调的权重来源，结果保存在 `pilot/handoff-verified.json`。
+
+```bash
+python -u tools/check_v21_handoff.py --gpu "$gpu" --run-dir "$run/pilot" --calibration "$run/pilot/calibration.yml" 2>&1 | tee -a "$run/pilot-tmux.txt"
+```
+
+正式队列命令如下，同一运行目录可接续已有检查点。
+
+```bash
+python -u tools/run_v21.py --gpu "$gpu" --run-dir "$run" --calibration "$run/pilot/calibration.yml" 2>&1 | tee -a "$run/tmux.txt"
+```
+
+每张卡的 `epoch_metrics.xlsx` 记录各轮权重路径、损失和 890 对的指标，含过粗阈值的真值数、细窗口数和最终正确点数等诊断。逐图数值在各组 `metrics/` 下，135 对的终点结果在各组 `validation/` 下。训练和选型清单分别为 `subset.yml` 与 `selection_manifest.yml`。查看进度用 `state.yml`，比较固定终点用 `comparison.csv`，交互效应用 `interaction.csv`。运行目录的 `reports/` 保存各组昼夜与弱光图对的成功转移，以及验证集按目录重采样的差值区间。
 
 ### 固定三分之一数据的骨干与教师实验
 

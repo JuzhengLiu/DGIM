@@ -1,6 +1,7 @@
 """DGIM training on Lightning 2.x with optional cached feature supervision."""
 
 from collections.abc import Mapping
+import hashlib
 
 from loguru import logger
 import pytorch_lightning as pl
@@ -163,7 +164,8 @@ class PL_DGIM(pl.LightningModule):
             settings = saved.get(section, {})
             if section == "TEACHER":
                 # Before the mode field was introduced every run used pointwise cosine.
-                settings = {"MODE": "pointwise_cosine", "START_EPOCH": 0, "SHUFFLE": False, **settings}
+                settings = {"MODE": "pointwise_cosine", "START_EPOCH": 0, "SHUFFLE": False,
+                            "PROTECT_FACTOR": 0.25, "RESCUE_WEIGHT": 0.005, **settings}
             if section == "DGIM":
                 settings = {"SHARED_HEAD_SEED": -1, **settings}
             if settings != self.training_config[section]:
@@ -186,6 +188,9 @@ class PL_DGIM(pl.LightningModule):
                 raise ValueError(f"--resume requires unchanged TRAINER.{key}.")
         for key in ("MGDPT_IMG_RESIZE", "MGDPT_IMG_PAD", "MGDPT_DF"):
             if saved.get("DATASET", {}).get(key) != self.training_config["DATASET"][key]:
+                raise ValueError(f"--resume requires unchanged DATASET.{key}.")
+        for key, default in (("PAIRED_AUGMENTATION", False), ("EXPOSURE_PROBABILITY", 0.0)):
+            if saved.get("DATASET", {}).get(key, default) != self.training_config["DATASET"][key]:
                 raise ValueError(f"--resume requires unchanged DATASET.{key}.")
         self._resume_runtime = checkpoint.get("training_runtime")
         if not isinstance(self._resume_runtime, Mapping):
@@ -232,12 +237,19 @@ class PL_DGIM(pl.LightningModule):
         self._epoch_totals = torch.zeros(7, device=self.device, dtype=torch.float64)
 
     def training_step(self, batch, batch_idx):
+        if self.config.DATASET.PAIRED_AUGMENTATION and batch_idx == 0:
+            digest = hashlib.sha256()
+            for key in ("pair_id", "image0", "image1"):
+                digest.update(batch[key].detach().contiguous().cpu().numpy().tobytes())
+            logger.info("Epoch {} first batch pairs and student pixels SHA256 {}",
+                        self.current_epoch + 1, digest.hexdigest())
         weight = self._teacher_weight()
         if self.decision_mode and weight > 0:
             generator = torch.Generator(device=batch["image0"].device)
             generator.manual_seed(self.config.TRAINER.SEED + self.current_epoch * 1000003 + batch_idx)
             batch.update(guide_mode=self.decision_mode, guide_weight=weight,
-                         guide_shuffle=self.config.TEACHER.SHUFFLE, guide_generator=generator)
+                         guide_shuffle=self.config.TEACHER.SHUFFLE, guide_generator=generator,
+                         guide_protect_factor=self.config.TEACHER.PROTECT_FACTOR)
         self._trainval_inference(batch, return_backbone=weight > 0 and self.decision_mode is None)
         matching_loss = batch["loss"]
         feature_loss = matching_loss.new_zeros(())
@@ -246,6 +258,13 @@ class PL_DGIM(pl.LightningModule):
         elif "decision_rank_loss" in batch:
             feature_loss = batch["decision_rank_loss"]
         total_loss = matching_loss + weight * feature_loss
+        if "decision_rescue_loss" in batch:
+            rescue = batch["decision_rescue_loss"]
+            coefficient = self.config.TEACHER.RESCUE_WEIGHT * weight / self.config.TEACHER.WEIGHT
+            total_loss = total_loss + coefficient * rescue
+            batch["guide_stats"]["rescue_loss"] = rescue.detach()
+        if "exposure_applied" in batch:
+            batch.setdefault("guide_stats", {})["exposure_fraction"] = batch["exposure_applied"].float().mean()
         batch_size = batch["image0"].shape[0]
         metrics = {
             "loss": total_loss,
