@@ -111,10 +111,10 @@ def worker(checkpoint, archive, output, diagnostics=False):
             raise OSError(ctypes.get_errno(), "Could not register inference parent-death signal")
         if os.getppid() != int(os.environ["DGIM_SCORE_PARENT"]):
             raise SystemExit("Inference supervisor already exited")
-    import cv2
     import torch
     from tools.score_repvgg_ablation import score
-    cv2.setNumThreads(1)
+    from src.utils.reproducibility import configure_determinism
+    configure_determinism()
     # v18 evaluates after training has exited; its four new feature stacks have different workspaces.
     torch.cuda.set_per_process_memory_fraction((4e9 if diagnostics else 2.10e9) / torch.cuda.get_device_properties(0).total_memory)
     details = {} if diagnostics else None

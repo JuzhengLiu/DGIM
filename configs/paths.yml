@@ -12,6 +12,7 @@ paths:
   teacher_sweep_config: 'configs/teacher_sweep.yml'
   paired_experiments_config: 'configs/paired_experiments.yml'
   v21_experiments_config: 'configs/v21_experiments.yml'
+  v22_experiments_config: 'configs/v22_full.yml'
   repvit_control_config: 'configs/repvit_control.yml'
   train_pairs_manifest: null  # 三分之一子集实验自动生成；常规训练使用全部图对
   ablation_test_zip: '../test_datasets/DGIM_test_datasets.zip'

@@ -22,6 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from src.config.paths import load_paths
 from src.utils.checkpoint import load_matcher
+from src.utils.reproducibility import configure_determinism
 
 
 ARMS = {"baseline": "repvgg", "dino": "repvgg_dino"}
@@ -122,6 +123,7 @@ def matching_diagnostics(batch, transform, threshold):
 
 @torch.inference_mode()
 def score(checkpoint, archive, truth, diagnostics=None):
+    configure_determinism()
     matcher = load_matcher(checkpoint, device="cuda:0", half=True)
     groups = defaultdict(list)
     previous = None

@@ -9,13 +9,13 @@ from pytorch_lightning.callbacks import Callback, ModelCheckpoint
 
 
 class StopAfterEpoch(Callback):
-    """Yield one completed epoch to the evaluator while retaining the stage schedule."""
+    """Checkpoint single-device RNG streams and optionally yield to the evaluator."""
 
     def __init__(self, completed_epochs):
         self.completed_epochs = completed_epochs
 
     def on_train_epoch_end(self, trainer, pl_module):
-        if trainer.current_epoch + 1 >= self.completed_epochs:
+        if self.completed_epochs is not None and trainer.current_epoch + 1 >= self.completed_epochs:
             trainer.should_stop = True
 
     def state_dict(self):

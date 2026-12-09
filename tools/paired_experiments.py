@@ -316,7 +316,10 @@ class Queue:
                 from tools.board_budget import run_limited
                 args = [sys.executable, "-u", "train.py", "--config", str(cfg), "--stage", stage,
                         "--paths", str(self.root / "paths.yml"), "--stop-after-epoch", str(epoch),
-                        "--board-limit-gb", str(self.settings["board_limit_gb"]), "--gpu-headroom-gb", "3"]
+                        "--board-limit-gb", str(self.settings["board_limit_gb"])]
+                headroom = self.settings.get("gpu_headroom_gb", 3)
+                if headroom is not None:
+                    args += ["--gpu-headroom-gb", str(headroom)]
                 if epoch > 1:
                     args += ["--resume", str(available[epoch - 1])]
                 else:

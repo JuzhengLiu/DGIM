@@ -265,7 +265,7 @@ class MultiModality(Dataset):
 
         if thermal_option:
             thermal_transform = BGRtoThermal()
-            if self.paired_seed is not None and hasattr(thermal_transform.hsv, 'set_random_seed'):
+            if hasattr(thermal_transform.hsv, 'set_random_seed'):
                 thermal_transform.hsv.set_random_seed(random.getrandbits(32))
                 thermal_transform.blur.set_random_seed(random.getrandbits(32))
             image = thermal_transform.augment_pseudo_thermal(image)

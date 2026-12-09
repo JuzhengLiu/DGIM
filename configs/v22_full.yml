@@ -1,0 +1,15 @@
+# 全量 BIT，两个独立队列，每个配置依次预训练 25 轮并从第 25 轮开始微调 25 轮。
+seed: 66
+board_limit_gb: 31.5
+gpu_headroom_gb: null
+full: {pretrain: 25, finetune: 25}
+trainer: {CHECKPOINT_COARSE: true}
+dataset: {PAIRED_AUGMENTATION: true}
+teacher: {MODE: decision_rank, WEIGHT: 0.015, START_EPOCH: 2, RAMP_EPOCHS: 3, STOP_EPOCH: 8, SHUFFLE: false}
+arms:
+  a4_off: {backbone: InceptionSquare, teacher: false}
+  a4_rank: {backbone: InceptionSquare, teacher: true}
+  repvgg_rank: {backbone: RepVGG, teacher: true}
+  lsnet_rank: {backbone: LSNet, teacher: true}
+gpu0: {batch: 13, order: [a4_off, a4_rank]}
+gpu1: {batch: 10, order: [repvgg_rank, lsnet_rank]}

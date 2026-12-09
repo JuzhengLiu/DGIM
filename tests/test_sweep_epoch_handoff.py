@@ -147,9 +147,9 @@ class LightningResumeTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            _, whole = fit(root / "whole", 2)
+            _, whole = fit(root / "whole", None)
             first, _ = fit(root / "split", 1)
-            _, split = fit(root / "split", 2, first)
+            _, split = fit(root / "split", None, first)
             self.assertEqual(split["global_step"], whole["global_step"])
             self.assertEqual(split["global_step"], 6)
             self.assertEqual(split["lr_schedulers"], whole["lr_schedulers"])

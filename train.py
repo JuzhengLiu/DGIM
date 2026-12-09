@@ -17,6 +17,7 @@ from src.dgim.backbone import BACKBONE_NAMES
 from src.lightning.checkpoint import StageCheckpoint, StopAfterEpoch
 from src.lightning.data import MultiSceneDataModule
 from src.lightning.lightning_dgim import PL_DGIM
+from src.utils.reproducibility import configure_determinism
 
 
 def parse_args():
@@ -32,6 +33,7 @@ def parse_args():
     parser.add_argument('--exp-name', '--exp_name', dest='exp_name', default=None)
     parser.add_argument('--run-name', default=None, help='new experiment directory, e.g. run02')
     parser.add_argument('--batch-size', '--batch_size', dest='batch_size', type=int, default=None)
+    parser.add_argument('--seed', type=int, help='master seed for sampling, augmentation and model initialization')
     parser.add_argument('--num-workers', '--num_workers', dest='num_workers', type=int, default=None)
     parser.add_argument('--epochs', type=int, default=None)
     parser.add_argument('--stop-after-epoch', type=int, metavar='N',
@@ -62,6 +64,7 @@ def parse_args():
 
 def main():
     args = parse_args()
+    configure_determinism()
     config, paths = prepare_training(args)
     if args.gpu_headroom_gb is not None or args.board_limit_gb is not None:
         if args.accelerator != 'gpu' or args.devices != 1 or (args.gpu_headroom_gb is not None and args.gpu_headroom_gb <= 0):
@@ -95,6 +98,7 @@ def main():
             raise ValueError('--stop-after-epoch must be within the configured stage.')
         if args.devices * args.num_nodes != 1 or args.disable_ckpt:
             raise ValueError('Epoch hand-over requires one device and checkpoint saving.')
+    if args.devices * args.num_nodes == 1 and not args.disable_ckpt:
         callbacks.append(StopAfterEpoch(args.stop_after_epoch))
     if config.TRAINER.EARLY_STOP_ENABLED:
         callbacks.append(EarlyStopping(
@@ -114,6 +118,7 @@ def main():
     trainer = pl.Trainer(
         accelerator=args.accelerator, devices=args.devices, num_nodes=args.num_nodes,
         precision=args.precision, strategy=strategy, max_epochs=args.epochs,
+        deterministic=True, benchmark=False,
         accumulate_grad_batches=args.accumulate_grad_batches,
         gradient_clip_val=config.TRAINER.GRADIENT_CLIPPING,
         callbacks=callbacks, logger=tensorboard, default_root_dir=paths['log_dir'],

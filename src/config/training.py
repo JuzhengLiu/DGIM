@@ -24,6 +24,12 @@ def prepare_training(args):
     paths = load_paths(args.paths_config)
     config = load_stage_config(paths, args.stage, model_config=args.main_cfg_path,
                                data_config=args.data_cfg_path, stage_config=args.stage_config)
+    if getattr(args, 'seed', None) is not None:
+        config.TRAINER.SEED = args.seed
+        if config.DGIM.SHARED_HEAD_SEED >= 0:
+            config.DGIM.SHARED_HEAD_SEED = args.seed
+    if not 0 <= config.TRAINER.SEED < 2**32:
+        raise ValueError('TRAINER.SEED must be in [0, 2**32) for Lightning and NumPy.')
 
     # Command-line values override only explicitly supplied options.
     overrides = {

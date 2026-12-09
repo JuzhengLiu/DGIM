@@ -110,13 +110,13 @@ def summarize_selection(rows):
 
 
 def worker(checkpoint, manifest, root, output, limit=None):
-    import cv2
     import numpy as np
     import torch
     from src.datasets.preprocessing import read_clean_gray
     from src.utils.checkpoint import load_matcher
     from tools.score_repvgg_ablation import matching_diagnostics, pair_metrics
-    cv2.setNumThreads(1)
+    from src.utils.reproducibility import configure_determinism
+    configure_determinism()
     torch.cuda.set_per_process_memory_fraction(4.0e9/torch.cuda.get_device_properties(0).total_memory)
     m = read_yaml(manifest)
     protocol = verify_protocol(m)

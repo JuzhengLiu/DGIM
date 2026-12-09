@@ -15,6 +15,7 @@ from src.losses.dgim_loss import DGIMLoss
 from src.losses.decision_guidance import DECISION_MODES, prepare_positive_guidance
 from src.losses.teacher_loss import TEACHER_MODES, distillation_loss, teacher_weight
 from src.optimizers import build_optimizer, build_scheduler, optimizer_steps_per_epoch
+from src.utils.reproducibility import runtime_signature
 
 
 def config_to_dict(value, lowercase=False):
@@ -133,6 +134,7 @@ class PL_DGIM(pl.LightningModule):
 
     def on_save_checkpoint(self, checkpoint):
         checkpoint["dgim_config"] = config_to_dict(self.dgim_cfg)
+        checkpoint["numerical_environment"] = runtime_signature(self.device)
         checkpoint["training_config"] = config_to_dict(self.training_config)
         checkpoint["training_runtime"] = self._runtime_metadata()
         checkpoint_callback = self.trainer.checkpoint_callback
