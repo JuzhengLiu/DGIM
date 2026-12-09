@@ -1,9 +1,11 @@
 import copy
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, patch
 
 from src.config.paths import load_paths
+from tools.board_budget import run_limited
 from tools.run_v22 import FullQueue, load_settings, manifest, spec, stage_config
 from tools.verify_v22 import validate_result
 
@@ -29,6 +31,43 @@ class FullQueueTests(unittest.TestCase):
                     self.assertEqual(cfg["TRAINER"]["SAVE_EVERY_N_EPOCHS"], 1)
                     self.assertEqual(cfg["TRAINER"]["OPTIMIZER"], "cadamw")
                     self.assertEqual(cfg["TEACHER"]["ENABLED"], name != "a4_off" and stage == "pretrain")
+
+    def test_training_monitor_allows_a_high_start_and_high_sample_without_a_limit(self):
+        train, monitor = MagicMock(), MagicMock()
+        train.__enter__.return_value = train
+        monitor.__enter__.return_value = monitor
+        train.poll.return_value = train.wait.return_value = 0
+        monitor.stdout = ["31000\n"]
+        with patch("tools.board_budget.subprocess.check_output", return_value="30500"), \
+                patch("tools.board_budget.subprocess.Popen", side_effect=[train, monitor]):
+            peak = run_limited(["train"], ".", {}, None, 1, None)
+        self.assertEqual(peak, 31000 * 2**20 / 1e9)
+        train.kill.assert_not_called()
+
+    def test_full_queue_trains_and_scores_past_board_target(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            queue = FullQueue.__new__(FullQueue)
+            queue.root, queue.gpu, queue.settings = root, 1, {**self.settings, "full": {"pretrain": 1}}
+            queue.paths = {"checkpoint_dir": str(root/"weights"), "ablation_test_zip": "archive"}
+            queue.env, queue.test_hash, queue.log = {}, "hash", Mock()
+            arm = spec(self.settings, "repvgg_rank", 10)
+            checkpoint = root/"weights"/"repvgg_rank"/"pretrain"/root.name/"epoch=001-step=0000001.ckpt"
+            def train(cmd, cwd, env, stream, gpu, limit):
+                self.assertNotIn("--board-limit-gb", cmd)
+                self.assertNotIn("--gpu-headroom-gb", cmd)
+                self.assertIsNone(limit)
+                checkpoint.parent.mkdir(parents=True)
+                checkpoint.touch()
+                return 32.0
+            measured = {"metrics": {"pairs": 890, "pre": 0.0, "ncm": 0.0}}
+            with patch("tools.board_budget.run_limited", side_effect=train), \
+                    patch("tools.paired_experiments.score_one", return_value=measured) as score, \
+                    patch("tools.paired_experiments.epoch_losses", return_value={}), \
+                    patch("tools.paired_experiments.publish_epoch_workbook"):
+                self.assertEqual(queue.stage(arm, "full", "pretrain"), checkpoint)
+            self.assertIsNone(score.call_args.kwargs["board_limit_gb"])
+            self.assertEqual(measured["training_peak_GB"], 32.0)
 
     def test_resume_does_not_advance_to_second_arm_until_first_finishes(self):
         queue = FullQueue.__new__(FullQueue)

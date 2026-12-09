@@ -102,7 +102,7 @@ def gpu_processes(gpu=0):
     return processes, prior_scorer
 
 
-def worker(checkpoint, archive, output, diagnostics=False):
+def worker(checkpoint, archive, output, diagnostics=False, physical_memory=False):
     # subprocess.run(timeout=...) can kill the CPU supervisor directly. A worker should release CUDA too.
     if sys.platform == "linux" and "DGIM_SCORE_PARENT" in os.environ:
         import ctypes
@@ -115,8 +115,8 @@ def worker(checkpoint, archive, output, diagnostics=False):
     from tools.score_repvgg_ablation import score
     from src.utils.reproducibility import configure_determinism
     configure_determinism()
-    # v18 evaluates after training has exited; its four new feature stacks have different workspaces.
-    torch.cuda.set_per_process_memory_fraction((4e9 if diagnostics else 2.10e9) / torch.cuda.get_device_properties(0).total_memory)
+    if not physical_memory:
+        torch.cuda.set_per_process_memory_fraction((4e9 if diagnostics else 2.10e9) / torch.cuda.get_device_properties(0).total_memory)
     details = {} if diagnostics else None
     with ZipFile(archive) as z:
         truth = sorted(PurePosixPath(n) for n in z.namelist() if n.lower().endswith(".npy"))
@@ -140,10 +140,14 @@ def supervised(checkpoint, archive, gpu=0, diagnostics=False, board_limit_gb=28.
     uuid = query_card("--query-gpu=uuid", gpu)
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": uuid, "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
            "DGIM_SCORE_PARENT": str(os.getpid())}
-    minimum_free, reserve = (3.55e9, 1.12e9)
-    if diagnostics:
-        total_bytes = int(query_card("--query-gpu=memory.total", gpu)) * 2 ** 20
+    total_bytes = int(query_card("--query-gpu=memory.total", gpu)) * 2 ** 20
+    physical_memory = board_limit_gb is None
+    if physical_memory:
+        minimum_free, reserve = 0, 0
+    elif diagnostics:
         minimum_free, reserve = inference_headroom(total_bytes, board_limit_gb)
+    else:
+        minimum_free, reserve = 3.55e9, 1.12e9
     gpu_lock = FileLock(str(Path(tempfile.gettempdir()) / f"dgim-epoch-score-gpu{gpu}.lock"))
     with tempfile.TemporaryDirectory(prefix="dgim-epoch-score-") as temp:
         result = Path(temp) / "worker.json"
@@ -154,17 +158,23 @@ def supervised(checkpoint, archive, gpu=0, diagnostics=False, board_limit_gb=28.
             with gpu_lock:
                 if available_bytes(gpu) < minimum_free or gpu_processes(gpu)[1]:
                     continue
-                proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--worker",
-                                         "--checkpoint", str(checkpoint), "--test-zip", str(archive),
-                                         "--output", str(result), *(["--diagnostics"] if diagnostics else [])], env=env)
+                command = [sys.executable, str(Path(__file__).resolve()), "--worker",
+                           "--checkpoint", str(checkpoint), "--test-zip", str(archive), "--output", str(result)]
+                if diagnostics:
+                    command.append("--diagnostics")
+                if physical_memory:
+                    command.append("--worker-physical-memory")
+                proc = subprocess.Popen(command, env=env)
                 peak = 0
+                board_peak = 0
                 paused = False
                 try:
                     while proc.poll() is None:
                         free = available_bytes(gpu)
+                        board_peak = max(board_peak, total_bytes - free)
                         processes, prior_scorer = gpu_processes(gpu)
                         peak = max(peak, processes.get(proc.pid, 0))
-                        if peak > (5e9 if diagnostics else 2.75e9):
+                        if not physical_memory and peak > (5e9 if diagnostics else 2.75e9):
                             raise MemoryError(f"Checkpoint exceeded its inference process memory budget: {checkpoint}")
                         if free < reserve or prior_scorer:
                             paused = True
@@ -175,12 +185,17 @@ def supervised(checkpoint, archive, gpu=0, diagnostics=False, board_limit_gb=28.
                         proc.terminate()
                     code = proc.wait()
             if paused:
-                print(f"Paused inference to preserve headroom on physical GPU {gpu}", flush=True)
+                print(f"Paused inference for another scorer or reserved memory on physical GPU {gpu}", flush=True)
                 time.sleep(10)
                 continue
             if code:
+                if result.is_file():
+                    error = json.loads(result.read_text()).get("cuda_out_of_memory")
+                    if error is not None:
+                        raise MemoryError(f"CUDA out of memory scoring {checkpoint} on GPU {gpu}: {error}")
                 raise subprocess.CalledProcessError(code, proc.args)
-            return {**json.loads(result.read_text()), "device":uuid, "physical_gpu":gpu, "process_peak_GB":peak/1e9}
+            return {**json.loads(result.read_text()), "device":uuid, "physical_gpu":gpu,
+                    "process_peak_GB":peak/1e9, "evaluation_board_peak_GB":board_peak/1e9}
 
 
 def score_one(checkpoint, archive, output, test_sha=None, gpu=0, diagnostics=False, board_limit_gb=28.85):
@@ -394,6 +409,7 @@ def main():
     parser.add_argument("--interval", type=float, default=30)
     parser.add_argument("--inventory-only", action="store_true", help="Discover and import completed scores without GPU inference")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--worker-physical-memory", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--diagnostics", action="store_true", help="collect threshold and candidate-quality metrics")
     args = parser.parse_args()
     if args.gpu < 0 or (args.run_dir and args.gpu != 0):
@@ -403,7 +419,12 @@ def main():
     elif not args.output:
         parser.error("--checkpoint requires --output")
     elif args.worker:
-        worker(args.checkpoint,args.test_zip,args.output,args.diagnostics)
+        import torch
+        try:
+            worker(args.checkpoint, args.test_zip, args.output, args.diagnostics, args.worker_physical_memory)
+        except torch.cuda.OutOfMemoryError as exc:
+            atomic_json(args.output, {"cuda_out_of_memory": str(exc)})
+            raise
     else:
         from src.config.paths import load_paths
         archive = args.test_zip or Path(load_paths(args.paths)["ablation_test_zip"])

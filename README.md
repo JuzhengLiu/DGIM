@@ -1,16 +1,18 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v22**。实验采用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v23**。实验采用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
-### v22 全量可复现实验
+### 全量可复现实验
 
 两张卡各自顺序执行两组实验，每组使用完整 BIT 训练集，从头预训练 25 轮，再从第 25 轮权重微调 25 轮。GPU 0 依次运行 A4 方核 InceptionNeXt 无教师、A4 原版难负例教师。GPU 1 依次运行定制 RepVGG 和定制 LSNet，两组均使用原版难负例教师。DINOv3 ConvNeXt-Large 使用已有缓存，在预训练第 3–8 轮参与训练，峰值系数为 0.015。每轮独立保存权重并在同卡评测 890 个公开测试对，指标和损失写入各队列的 `epoch_metrics.xlsx`。[队列配置](configs/v22_full.yml) · [优化器与学习率](configs/repvgg_ablation.yml)
 
-在服务器仓库目录激活 `ljz` 后执行。脚本在 `xipipei` 会话中建立 `v22-full0` 和 `v22-full1` 窗口，使用当前环境的 Python，固定 OMP、MKL 和 OpenBLAS 线程数为 4、4 和 1，各自追加记录到运行目录中的 `tmux.txt`。队列中断后可用相同命令接续。批量可通过 `--batch` 指定，整卡采样显存上限为 31.5 GB。另起一组种子时，使用新的运行目录并传入 `--seed`。每次运行保存实际路径、数据清单及配置快照。
+在服务器仓库目录激活 `ljz` 后执行。脚本在 `xipipei` 会话中建立 `v22-full0` 和 `v22-full1` 窗口，使用当前环境的 Python，固定 OMP、MKL 和 OpenBLAS 线程数为 4、4 和 1，各自追加记录到运行目录中的 `tmux.txt`。中断后使用原运行目录、原批量和种子重启，队列会从最近的完整轮次接续。另起一组种子时，使用新的运行目录并传入 `--seed`。每次运行保存实际路径、数据清单及配置快照。
+
+从 v23 起，两张卡的正式训练和逐轮评测都以 31.5 GB 为整卡显存观测目标。超过目标后继续执行并记录峰值。CUDA 无法分配实际所需显存时仍会报 OOM。可以通过 `--batch` 为新实验指定批量。
 
 ```bash
-bash scripts/start_v22_tmux.sh 0 ../DGIM_outputs/training/v22_full_gpu0
-bash scripts/start_v22_tmux.sh 1 ../DGIM_outputs/training/v22_full_gpu1
+bash scripts/start_v22_tmux.sh 0 ../DGIM_outputs/training/v22_full_dec9/gpu0 --batch 13
+bash scripts/start_v22_tmux.sh 1 ../DGIM_outputs/training/v22_full_dec9/gpu1 --batch 10
 ```
 
 验证脚本从同一清单抽取固定图对，分别记录预训练第 1、2 轮及微调第 1 轮的训练参数、优化器、调度器、损失、首批增强图像摘要及外部固定图对预测。测试教师组时将排名损失从首轮开启，以便短测覆盖教师分支。以下三次命令应依次在同一台机器的同一张空闲卡运行。首个结果作为参照，第二次用同一种子连续训练，第三次仅更换训练种子。

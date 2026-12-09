@@ -64,6 +64,8 @@ def freeze(path, value):
 
 
 class FullQueue(Queue):
+    enforce_board_limit = False
+
     def stage_config(self, arm, stage, end):
         return stage_config(self.settings, arm, self.root.name, stage, end)
 
@@ -75,6 +77,7 @@ class FullQueue(Queue):
                 continue
             arm = spec(self.settings, name, batch)
             self.state["active"] = name
+            self.state["failures"].pop(name, None)
             self.save()
             try:
                 parent = self.stage(arm, "full", "pretrain")
@@ -86,7 +89,6 @@ class FullQueue(Queue):
                 raise
             self.state["completed"][name] = dict(pretrain=str(parent), finetune=str(final),
                                                  completed=time.time())
-            self.state["failures"].pop(name, None)
             self.save()
         self.state.update(status="complete", active=None)
         self.save()
@@ -122,7 +124,7 @@ def main():
         freeze(root / "train.yml", data)
         queue = FullQueue(root, args.gpu, paths, settings, [])
         queue.log(f"Full BIT {data['selected']} pairs; seed {settings['seed']}, batch {batch}, "
-                  f"board limit {settings['board_limit_gb']} GB; order {device['order']}")
+                  f"advisory board target {settings['board_limit_gb']} GB; order {device['order']}")
         queue.run_full(device["order"], batch)
 
 

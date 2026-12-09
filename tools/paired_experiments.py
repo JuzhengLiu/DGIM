@@ -211,6 +211,8 @@ def prepare(root, gpu, path_config, config_file, calibration_file, profile_file=
 
 
 class Queue:
+    enforce_board_limit = True
+
     def __init__(self, root, gpu, paths, settings, arms):
         self.root, self.gpu, self.paths, self.settings = root, gpu, paths, settings
         self.candidates = {a["name"]: a for a in arms if not a["name"].startswith("control_b")}
@@ -309,17 +311,20 @@ class Queue:
         write_yaml(cfg, self.stage_config({**arm, "name": name}, stage, end))
         ckpts = Path(self.paths["checkpoint_dir"]) / name / stage / self.root.name
         available = archives(ckpts)
+        board_target = self.settings["board_limit_gb"]
+        board_limit = board_target if self.enforce_board_limit else None
         for epoch in range(1, end + 1):
             metrics_path = score_path(self.root, result_name(arm), tier, stage, epoch)
             receipt = work / "runtime" / f"{stage}-e{epoch:03d}.json"
             if epoch not in available:
                 from tools.board_budget import run_limited
                 args = [sys.executable, "-u", "train.py", "--config", str(cfg), "--stage", stage,
-                        "--paths", str(self.root / "paths.yml"), "--stop-after-epoch", str(epoch),
-                        "--board-limit-gb", str(self.settings["board_limit_gb"])]
-                headroom = self.settings.get("gpu_headroom_gb", 3)
-                if headroom is not None:
-                    args += ["--gpu-headroom-gb", str(headroom)]
+                        "--paths", str(self.root / "paths.yml"), "--stop-after-epoch", str(epoch)]
+                if self.enforce_board_limit:
+                    args += ["--board-limit-gb", str(board_limit)]
+                    headroom = self.settings.get("gpu_headroom_gb", 3)
+                    if headroom is not None:
+                        args += ["--gpu-headroom-gb", str(headroom)]
                 if epoch > 1:
                     args += ["--resume", str(available[epoch - 1])]
                 else:
@@ -332,7 +337,7 @@ class Queue:
                 with train_log.open("ab") as f:
                     offset = f.tell()
                     try:
-                        peak = run_limited(args, REPO, self.env, f, self.gpu, self.settings["board_limit_gb"])
+                        peak = run_limited(args, REPO, self.env, f, self.gpu, board_limit)
                     except (subprocess.CalledProcessError, RuntimeError) as exc:
                         f.flush()
                         reason = training_memory_error(exc, train_log, offset)
@@ -340,6 +345,9 @@ class Queue:
                             raise TrainingMemoryLimit(reason) from exc
                         raise
                 atomic_json(receipt, {"training_seconds": time.monotonic() - start, "training_peak_GB": peak})
+                if not self.enforce_board_limit and peak > board_target:
+                    self.log(f"{name} {stage} e{epoch} finished with board peak {peak:.3f} GB "
+                             f"(target {board_target:.3f} GB)")
                 available = archives(ckpts)
                 if epoch not in available:
                     raise ValueError(f"Missing completed checkpoint for {name} {stage} {epoch}")
@@ -358,7 +366,7 @@ class Queue:
                 continue
             start = time.monotonic()
             rec = score_one(checkpoint, self.paths["ablation_test_zip"], metrics_path, self.test_hash,
-                            gpu=self.gpu, diagnostics=True, board_limit_gb=self.settings["board_limit_gb"])
+                            gpu=self.gpu, diagnostics=True, board_limit_gb=board_limit)
             rec["evaluation_seconds"] = time.monotonic() - start
             rec["epoch_losses"] = epoch_losses(rec)
             if receipt.exists():
