@@ -145,7 +145,7 @@ _CN.TRAINER.EARLY_STOP_PATIENCE = 5
 _CN.TRAINER.EARLY_STOP_MIN_DELTA = 1e-4
 
 # optimizer
-_CN.TRAINER.OPTIMIZER = "cadamw"  # [cadamw, adamw, adam]
+_CN.TRAINER.OPTIMIZER = "adamw"  # [adamw, cadamw, adam]
 _CN.TRAINER.ADAM_DECAY = 0.  # ADAM: for adam
 _CN.TRAINER.ADAMW_DECAY = 0.1
 _CN.TRAINER.CADAMW_DECAY = 0.01

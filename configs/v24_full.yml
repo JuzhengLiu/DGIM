@@ -1,0 +1,19 @@
+# 全量双卡对照。四组共享更新次数和学习率日程，微调从各自的 P25 开始。
+seed: 66
+board_limit_gb: 31.5
+gpu_headroom_gb: null
+full: {pretrain: 25, finetune: 25}
+trainer:
+  OPTIMIZER: adamw
+  ADAMW_DECAY: 0.1
+  CHECKPOINT_COARSE: true
+  SAVE_EVERY_N_EPOCHS: 1
+dataset: {PAIRED_AUGMENTATION: true}
+teacher: {MODE: decision_rank, WEIGHT: 0.015, START_EPOCH: 2, RAMP_EPOCHS: 3, STOP_EPOCH: 8, SHUFFLE: false}
+arms:
+  repvgg_off: {backbone: RepVGG, teacher: false}
+  repvgg_rank: {backbone: RepVGG, teacher: true}
+  lsnet_off: {backbone: LSNet, teacher: false}
+  lsnet_rank: {backbone: LSNet, teacher: true}
+gpu0: {batch: 8, order: [repvgg_off, repvgg_rank]}
+gpu1: {batch: 8, order: [lsnet_off, lsnet_rank]}

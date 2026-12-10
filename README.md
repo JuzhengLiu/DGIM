@@ -1,8 +1,14 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v23**。实验采用 CAdamW。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v24**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
-### 全量可复现实验
+v23 及更早版本已完成的 CAdamW 实验保留原优化器和权重衰减 0.01。复现历史结果时使用对应版本和运行目录中的配置；开始 AdamW 对照时使用新运行目录，以便独立保存两阶段权重和逐轮评测。
+
+### v24 全量四组对照
+
+新队列选用 `--config configs/v24_full.yml` 和新的运行目录。GPU 0 比较定制 RepVGG 的无教师与原版难负例教师，GPU 1 对定制 LSNet 作同样比较。四组使用 batch 8、种子 66、AdamW，全量预训练 25 轮后分别从自己的 P25 微调 25 轮。各轮权重以及完整 890 对测试的指标独立保存。[四组配置](configs/v24_full.yml)
+
+### v22–v23 全量可复现实验
 
 两张卡各自顺序执行两组实验，每组使用完整 BIT 训练集，从头预训练 25 轮，再从第 25 轮权重微调 25 轮。GPU 0 依次运行 A4 方核 InceptionNeXt 无教师、A4 原版难负例教师。GPU 1 依次运行定制 RepVGG 和定制 LSNet，两组均使用原版难负例教师。DINOv3 ConvNeXt-Large 使用已有缓存，在预训练第 3–8 轮参与训练，峰值系数为 0.015。每轮独立保存权重并在同卡评测 890 个公开测试对，指标和损失写入各队列的 `epoch_metrics.xlsx`。[队列配置](configs/v22_full.yml) · [优化器与学习率](configs/repvgg_ablation.yml)
 
@@ -27,7 +33,7 @@ python tools/verify_v22.py --gpu 0 --arm a4_rank --batch 2 --steps 2 --seed 67 -
 
 ### v21 双卡实验与续跑
 
-两张卡各有一个串行队列。训练使用同一份 2,409 / 7,227 对 BIT 清单、种子 66、512×512 灰度输入、FP32 和 CAdamW。学生从头训练，同种骨干共享匹配头初值，增强按样本和轮次配对。每轮独立保存权重，在训练所在的 GPU 上评测完整 890 对。[实验分组](configs/v21_experiments.yml) · [基础日程](configs/paired_experiments.yml) · [路径配置](configs/paths.yml)
+两张卡各有一个串行队列。v21 历史实验使用同一份 2,409 / 7,227 对 BIT 清单、种子 66、512×512 灰度输入、FP32 和 CAdamW。学生从头训练，同种骨干共享匹配头初值，增强按样本和轮次配对。每轮独立保存权重，在训练所在的 GPU 上评测完整 890 对。[实验分组](configs/v21_experiments.yml) · [基础日程](configs/paired_experiments.yml) · [路径配置](configs/paths.yml)
 
 | GPU | 所有短程组均预训练 10 轮，从第 10 轮微调 4 轮 | 长程续训 |
 |---|---|---|
@@ -55,7 +61,7 @@ set -o pipefail
 python -u tools/calibrate_v21.py --gpu "$gpu" --run-dir "$run/pilot" 2>&1 | tee -a "$run/pilot-tmux.txt"
 ```
 
-校准后可用一个物理批量验证预训练第 1 轮、恢复到第 2 轮、再载入第 2 轮独立微调的全流程。检查会核对三份逐轮评测、Excel、CAdamW 步数和微调的权重来源，结果保存在 `pilot/handoff-verified.json`。
+校准后可用一个物理批量验证预训练第 1 轮、恢复到第 2 轮、再载入第 2 轮独立微调的全流程。检查会核对三份逐轮评测、Excel、优化器步数和微调的权重来源，结果保存在 `pilot/handoff-verified.json`。
 
 ```bash
 python -u tools/check_v21_handoff.py --gpu "$gpu" --run-dir "$run/pilot" --calibration "$run/pilot/calibration.yml" 2>&1 | tee -a "$run/pilot-tmux.txt"
@@ -131,7 +137,7 @@ conda run --no-capture-output -n ljz python tools/train_repvgg_ablation.py
 | 0 | DGIM 定制 RepVGG，随机初始化 | 加载本组预训练第 25 轮，使用冻结风格生成器与余弦映射 |
 | 1 | 相同 RepVGG，第 1–10 轮用缓存的 DINOv3 ConvNeXt-Large 特征辅助训练 | 加载本组预训练第 25 轮，使用相同的微调流程 |
 
-原论文的匹配器在预训练和微调时每批均使用 4 对图像。本次两组对照各用一张卡，两阶段每批均为 8 对 512 × 512 灰度图像，随机种子为 66，使用 CAdamW（权重衰减 0.01）。预训练初始学习率为 0.0005，warmup 5 轮。微调重新建立优化器，初始学习率为 0.000125。教师损失峰值权重为 0.03，前 5 轮递增，第 11 轮起停止读取缓存。原论文使用 AdamW 并微调至收敛，此次对照两阶段均固定 25 轮。调整两张卡的批量只需修改 `TRAINER.BATCH_SIZE`，下次启动时生效。[repvgg_ablation.yml](configs/repvgg_ablation.yml)
+原论文的匹配器在预训练和微调时每批均使用 4 对图像。本次两组对照各用一张卡，两阶段每批均为 8 对 512 × 512 灰度图像，随机种子为 66，当前默认使用 AdamW（权重衰减 0.1），历史 v12–v23 使用 CAdamW（权重衰减 0.01）。预训练初始学习率为 0.0005，warmup 5 轮。微调重新建立优化器，初始学习率为 0.000125。教师损失峰值权重为 0.03，前 5 轮递增，第 11 轮起停止读取缓存。原论文使用 AdamW 并微调至收敛，此次对照两阶段均固定 25 轮。调整两张卡的批量只需修改 `TRAINER.BATCH_SIZE`，下次启动时生效。[repvgg_ablation.yml](configs/repvgg_ablation.yml)
 
 两张 RTX 5090 同时以 FP32 训练，每组每阶段短测 32 个更新步。batch 7 时，GPU 0 预训练和微调的整卡采样峰值均为 27.06 GB，GPU 1 分别为 28.14 GB 和 28.09 GB。数值包含桌面等后台占用，以十进制 GB 计。上探 batch 8 时，GPU 1 预训练采样达到 29.24 GB，触发短测的 29 GB 停止线。
 
@@ -149,7 +155,7 @@ python tools/queue_teacher_experiments.py --after-run RUN --run-dir QUEUE
 
 队列持续发现旧实验的已存权重，并在物理 GPU 0 用 FP16 每次推理一对图像。每份完整结果含 890 对的全集与分组指标，位于 `QUEUE/epoch_scores/`。提早停止卡 1 需要至少两个已评测的共同微调轮次。其中严格多数以及教师组最新已存轮次都须出现 Pre 下降至少 5 个百分点、NCM 下降至少 10%。触发后用卡 1 训练全量无教师 RepViT，batch 3，预训练和微调各 25 轮。启动时加 `--control-after-finish` 可让卡 1 在原任务自然结束后也执行这组对照。
 
-卡 0 确认当前无教师 RepVGG 正常完成后，先训练同子集的无教师基线，再串行比较五种目标。所有新组使用固定的 2,409 / 7,227 个 BIT 图对、batch 8、FP32 和 CAdamW，复用原有的 DINOv3 ConvNeXt-Large 第 2 个尺度的缓存。筛选日程为 10 轮预训练和 4 轮微调。用预训练第 10 轮在 Expanded MRSI 600 对上的 Pre、NCM、SR、RMSE 选候选，用另外 290 对单独核验。预算允许时，将对照和候选预训练延长至 18 轮，再从第 18 轮起点微调 8 轮，并用其他随机种子成对复验。[队列配置](configs/teacher_sweep.yml)
+卡 0 确认当前无教师 RepVGG 正常完成后，先训练同子集的无教师基线，再串行比较五种目标。历史筛选组使用固定的 2,409 / 7,227 个 BIT 图对、batch 8、FP32 和 CAdamW，复用原有的 DINOv3 ConvNeXt-Large 第 2 个尺度的缓存。筛选日程为 10 轮预训练和 4 轮微调。用预训练第 10 轮在 Expanded MRSI 600 对上的 Pre、NCM、SR、RMSE 选候选，用另外 290 对单独核验。预算允许时，将对照和候选预训练延长至 18 轮，再从第 18 轮起点微调 8 轮，并用其他随机种子成对复验。[队列配置](configs/teacher_sweep.yml)
 
 机时从卡 0 开始子集实验时计。队列根据实测耗时分配 48–72 小时预算，异常实验单独记录，停止新训练后会补评已保存的权重。每个实验的逐轮 JSON 在 `metrics/`，当前对照表在 sweep 目录的 `comparison.csv`，四项均优的核验结果在 `comparison.txt`。用 `tmux attach -t xipipei:teacher-search` 查看状态，详细进度见 `QUEUE/sweep.log`。
 
@@ -280,8 +286,8 @@ TRAINER:
   RUN_NAME: run01
   MAX_EPOCHS: 30
   BATCH_SIZE: 3
-  OPTIMIZER: cadamw
-  CADAMW_DECAY: 0.01
+  OPTIMIZER: adamw
+  ADAMW_DECAY: 0.1
   LR: 0.000125
   SAVE_EVERY_N_EPOCHS: 5
   SAVE_LAST: true
@@ -342,7 +348,7 @@ conda activate ljz
 bash tools/train_25_30.sh
 ```
 
-使用 Ctrl+B 再按 D 可退出查看，训练和日志继续。两个阶段可分别修改 `TRAINER.OPTIMIZER` 为 `cadamw`、`adamw` 或 `adam`。CAdamW 按 GeoAlign 的做法，将梯度更新限制在当前梯度与一阶动量方向一致的坐标，并按有效比例归一化。解耦权重衰减仍作用于整个参数张量，默认系数为 0.01。恢复 v7 的 AdamW 断点时，在对应阶段选回 `adamw`，沿用原 batch 和训练设置。
+使用 Ctrl+B 再按 D 可退出查看，训练和日志继续。两个阶段默认使用 `TRAINER.OPTIMIZER: adamw` 和 `TRAINER.ADAMW_DECAY: 0.1`。`cadamw` 和 `adam` 仍可显式配置。CAdamW 按 GeoAlign 的做法，将梯度更新限制在当前梯度与一阶动量方向一致的坐标，并按有效比例归一化。该优化器的 `CADAMW_DECAY` 默认为 0.01。恢复已有断点时使用原阶段 YAML，保留其优化器、衰减值和 batch。
 
 单卡 RTX 5090 实测使用 36 对 512×512 图像、FP32、batch 3。整卡按 0.1 秒采样的两阶段峰值分别为 26.57 GB、26.55 GB，距 30.5 GB 预算至少还有 3.93 GB。每个阶段还会记录 PyTorch 的分配和预留峰值。串联测试将教师引导缩短到头两轮，覆盖训练中途关闭教师的路径。两种优化器分别预训练 3 轮再微调 3 轮，端到端耗时分别为 CAdamW 79 秒、AdamW 66 秒，包含启动和保存权重。
 

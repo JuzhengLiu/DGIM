@@ -28,7 +28,7 @@ class StudyQueueTest(unittest.TestCase):
                 arm = v.make_arm(self.settings,name,8,'B6' if name=='B10' else None)
                 pre = v.training_config(self.settings,arm,'study','pretrain',10)
                 fine = v.training_config(self.settings,arm,'study','finetune',4)
-                self.assertEqual(pre['TRAINER']['OPTIMIZER'],'cadamw')
+                self.assertEqual(pre['TRAINER']['OPTIMIZER'],'adamw')
                 self.assertTrue(pre['DATASET']['PAIRED_AUGMENTATION'])
                 self.assertTrue(pre['TRAINER']['CHECKPOINT_COARSE'])
                 self.assertEqual(pre['TRAINER']['SAVE_EVERY_N_EPOCHS'],1)

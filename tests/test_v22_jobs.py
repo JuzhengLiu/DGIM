@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, Mock, patch
 from src.config.paths import load_paths
 from tools.board_budget import run_limited
 from tools.run_v22 import FullQueue, load_settings, manifest, spec, stage_config
+from tools.teacher_sweep import write_yaml
 from tools.verify_v22 import validate_result
 
 
@@ -14,6 +15,14 @@ class FullQueueTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.settings = load_settings(load_paths())
+
+    def test_resume_uses_the_historical_optimizer_snapshot(self):
+        with TemporaryDirectory() as directory:
+            snapshot = Path(directory) / "experiments.yml"
+            historical = copy.deepcopy(self.settings)
+            historical["trainer"].update(OPTIMIZER="cadamw", CADAMW_DECAY=0.01)
+            write_yaml(snapshot, {"gpu": 1, **historical})
+            self.assertEqual(load_settings(load_paths(), snapshot=snapshot), historical)
 
     def test_full_data_training_with_matched_schedules(self):
         expected = [["a4_off", "a4_rank"], ["repvgg_rank", "lsnet_rank"]]
@@ -29,7 +38,8 @@ class FullQueueTests(unittest.TestCase):
                     self.assertTrue(cfg["DATASET"]["PAIRED_AUGMENTATION"])
                     self.assertTrue(cfg["TRAINER"]["CHECKPOINT_COARSE"])
                     self.assertEqual(cfg["TRAINER"]["SAVE_EVERY_N_EPOCHS"], 1)
-                    self.assertEqual(cfg["TRAINER"]["OPTIMIZER"], "cadamw")
+                    self.assertEqual(cfg["TRAINER"]["OPTIMIZER"], "adamw")
+                    self.assertEqual(cfg["TRAINER"]["ADAMW_DECAY"], 0.1)
                     self.assertEqual(cfg["TEACHER"]["ENABLED"], name != "a4_off" and stage == "pretrain")
 
     def test_training_monitor_allows_a_high_start_and_high_sample_without_a_limit(self):

@@ -12,8 +12,8 @@ finalists: 2
 trainer:
   BATCH_SIZE: 8
   PRECISION: '32-true'
-  OPTIMIZER: cadamw
-  CADAMW_DECAY: 0.01
+  OPTIMIZER: adamw
+  ADAMW_DECAY: 0.1
 pretrain:
   LR: 0.0005
   WARMUP_EPOCHS: 3

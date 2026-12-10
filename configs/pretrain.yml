@@ -13,9 +13,9 @@ TRAINER:
   PRECISION: '32-true'        # 可选 16-mixed / bf16-mixed
   ACCUMULATE_GRAD_BATCHES: 1
   LR: 0.0005
-  OPTIMIZER: cadamw           # cadamw / adamw / adam
-  CADAMW_DECAY: 0.01
+  OPTIMIZER: adamw            # adamw / cadamw / adam
   ADAMW_DECAY: 0.1
+  CADAMW_DECAY: 0.01
   WARMUP_EPOCHS: 5
   WARMUP_RATIO: 0.1
   MILESTONES: [13, 17, 21, 23]

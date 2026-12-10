@@ -14,7 +14,11 @@ from tools.paired_experiments import Queue, make_arm_config
 from tools.teacher_sweep import read_yaml, run_lock, write_yaml
 
 
-def load_settings(paths, config=None):
+def load_settings(paths, config=None, snapshot=None):
+    if config is None and snapshot is not None and snapshot.exists():
+        settings = read_yaml(snapshot)
+        del settings["gpu"]  # freeze compares the physical card against the original snapshot.
+        return settings
     settings = read_yaml(config or paths["v22_experiments_config"])
     base = read_yaml(paths["repvgg_ablation_config"])
     settings["trainer"] = {**base["TRAINER"], **settings["trainer"]}
@@ -108,7 +112,8 @@ def main():
     root.mkdir(parents=True, exist_ok=True)
     with run_lock(root / ".queue.lock"):
         paths = load_paths(args.paths)
-        settings = load_settings(paths, args.config)
+        snapshot = root / "experiments.yml"
+        settings = load_settings(paths, args.config, snapshot)
         if args.seed is not None:
             settings["seed"] = args.seed
         device = settings[f"gpu{args.gpu}"]
@@ -116,7 +121,7 @@ def main():
         if batch < 1:
             cli.error("--batch must be positive")
         device["batch"] = batch
-        freeze(root / "experiments.yml", {"gpu": args.gpu, **settings})
+        freeze(snapshot, {"gpu": args.gpu, **settings})
         key = hashlib.sha256(str(root).encode()).hexdigest()[:12]
         paths = isolated_paths(paths, root, Path(paths["checkpoint_dir"]) / "v22" / key)
         freeze(root / "paths.yml", {"paths": paths})

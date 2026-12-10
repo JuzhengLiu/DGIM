@@ -62,7 +62,7 @@ def verify_epoch(rec, gpu, case, stage, epoch, batch, parent, manifest, selectio
     require(runtime['num_training_batches'] == runtime['steps_per_epoch'] == 1,
             f'Expected one physical batch and one optimizer step at {stage}{epoch}')
     optimizer_step = max(int(state['step']) for state in saved['optimizer_states'][0]['state'].values())
-    require(optimizer_step == step, f'CAdamW state step {optimizer_step} differs from {step}')
+    require(optimizer_step == step, f'Optimizer state step {optimizer_step} differs from {step}')
     require(saved['training_config']['DATASET']['MGDPT_IMG_RESIZE'] == 512, 'Expected DGIM 512px training')
     losses = rec['epoch_losses']
     required = {'loss', 'loss_match', 'loss_c', 'loss_f', 'loss_sub', 'loss_teacher'}

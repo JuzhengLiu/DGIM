@@ -24,6 +24,10 @@ class CAdamWTests(unittest.TestCase):
     def test_checkpoint_and_closure(self):
         model = torch.nn.Linear(2, 1, bias=False)
         config = get_cfg_defaults()
+        default_optimizer = build_optimizer(model, config)
+        self.assertIsInstance(default_optimizer, torch.optim.AdamW)
+        self.assertEqual(default_optimizer.param_groups[0]["weight_decay"], 0.1)
+        config.TRAINER.OPTIMIZER = "cadamw"
         optimizer = build_optimizer(model, config)
         self.assertIsInstance(optimizer, CAdamW)
         self.assertEqual(optimizer.param_groups[0]["weight_decay"], config.TRAINER.CADAMW_DECAY)
@@ -45,6 +49,3 @@ class CAdamWTests(unittest.TestCase):
         update(restored_model, restored_opt)
         torch.testing.assert_close(model.weight, restored_model.weight, rtol=0, atol=0)
         self.assertEqual(restored_opt.state[restored_model.weight]["step"], 2)
-
-        config.TRAINER.OPTIMIZER = "adamw"
-        self.assertIsInstance(build_optimizer(model, config), torch.optim.AdamW)
