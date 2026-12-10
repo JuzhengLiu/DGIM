@@ -31,6 +31,7 @@ PATH_KEYS = frozenset({
     "style_dir", "style_checkpoint", "matcher_checkpoint",
     "repvit_source_dir", "repvit_checkpoint",
     "teacher_source_dir", "teacher_checkpoint", "teacher_cache_dir",
+    "vith_source_dir", "vith_checkpoint",
     "pretrain_init_checkpoint", "finetune_init_checkpoint",
     "pretrain_resume_checkpoint", "finetune_resume_checkpoint",
     "log_dir", "checkpoint_dir", "sample_dir",

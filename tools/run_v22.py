@@ -67,6 +67,16 @@ def freeze(path, value):
         write_yaml(path, value)
 
 
+def freeze_training_paths(path, paths):
+    # These two offline extractor paths were added after v22. Training reads the cache.
+    # Preserve old snapshots verbatim, and still compare every path they recorded.
+    if path.exists():
+        recorded = read_yaml(path)['paths']
+        unrecorded = {'vith_source_dir', 'vith_checkpoint'} - recorded.keys()
+        paths = {key: value for key, value in paths.items() if key not in unrecorded}
+    freeze(path, {'paths': paths})
+
+
 class FullQueue(Queue):
     enforce_board_limit = False
 
@@ -124,7 +134,7 @@ def main():
         freeze(snapshot, {"gpu": args.gpu, **settings})
         key = hashlib.sha256(str(root).encode()).hexdigest()[:12]
         paths = isolated_paths(paths, root, Path(paths["checkpoint_dir"]) / "v22" / key)
-        freeze(root / "paths.yml", {"paths": paths})
+        freeze_training_paths(root / "paths.yml", paths)
         data = manifest(training_targets(paths["train_data_root"]))
         freeze(root / "train.yml", data)
         queue = FullQueue(root, args.gpu, paths, settings, [])

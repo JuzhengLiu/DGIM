@@ -1,8 +1,22 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v24**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v25**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
 v23 及更早版本已完成的 CAdamW 实验保留原优化器和权重衰减 0.01。复现历史结果时使用对应版本和运行目录中的配置；开始 AdamW 对照时使用新运行目录，以便独立保存两阶段权重和逐轮评测。
+
+### v25 小样本教师对照
+
+使用一份 BIT 图对清单比较两种冻结的 DINOv3 教师。ConvNeXt-Large 使用已有的 1/8 教师缓存。ViT-H+/16 缓存最后一层的空间 patch 特征，读取时按两种网格的像素中心对齐，并屏蔽填充边界。在两组中，DGIM 都用同一种原版难负例排序损失。ViT 源码和官方权重的位置由 `configs/paths.yml` 中的 `vith_source_dir`、`vith_checkpoint` 指定，机器上的覆盖值写入 `configs/paths.local.yml`。
+
+在仓库根目录和训练环境中，可用以下命令复现 256 对试验。前两行命令生成清单和 ViT 缓存，最后两行可分别在两张空闲卡的终端执行。两组都训练定制 RepVGG，batch 8，种子 66，预训练 8 轮后微调 2 轮。每轮评测同一份 890 对测试包。两组各自的 `epoch_metrics.xlsx` 保存逐轮指标，试验目录的 `comparison.json` 保存同轮差值。
+
+```bash
+run=../DGIM_outputs/training/v25_teachers_256_seed66
+python tools/teacher_pair_pilot.py --run-dir "$run" --pairs 256 --prepare-only
+CUDA_VISIBLE_DEVICES=1 python tools/prepare_vith_pilot_cache.py --manifest "$run/train.yml"
+python tools/teacher_pair_pilot.py --run-dir "$run" --pairs 256 --gpu 0 --arm convnext_large
+python tools/teacher_pair_pilot.py --run-dir "$run" --pairs 256 --gpu 1 --arm vith16plus
+```
 
 ### v24 全量四组对照
 

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 from src.config.paths import load_paths
 from tools.board_budget import run_limited
-from tools.run_v22 import FullQueue, load_settings, manifest, spec, stage_config
+from tools.run_v22 import FullQueue, freeze_training_paths, load_settings, manifest, spec, stage_config
 from tools.teacher_sweep import write_yaml
 from tools.verify_v22 import validate_result
 
@@ -23,6 +23,18 @@ class FullQueueTests(unittest.TestCase):
             historical["trainer"].update(OPTIMIZER="cadamw", CADAMW_DECAY=0.01)
             write_yaml(snapshot, {"gpu": 1, **historical})
             self.assertEqual(load_settings(load_paths(), snapshot=snapshot), historical)
+
+    def test_resume_preserves_historical_paths_before_vit_extractor(self):
+        with TemporaryDirectory() as directory:
+            snapshot = Path(directory) / 'paths.yml'
+            current = load_paths()
+            old = {k: v for k, v in current.items() if k not in ('vith_source_dir', 'vith_checkpoint')}
+            write_yaml(snapshot, {'paths': old})
+            before = snapshot.read_bytes()
+            freeze_training_paths(snapshot, current)
+            self.assertEqual(snapshot.read_bytes(), before)
+            with self.assertRaisesRegex(ValueError, 'Run identity changed'):
+                freeze_training_paths(snapshot, {**current, 'teacher_cache_dir': 'different-cache'})
 
     def test_full_data_training_with_matched_schedules(self):
         expected = [["a4_off", "a4_rank"], ["repvgg_rank", "lsnet_rank"]]
