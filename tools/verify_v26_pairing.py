@@ -53,7 +53,7 @@ def audit(paths, config_file, targets):
                 for stage in ('pretrain', 'finetune'):
                     cfg = stage_config(settings, arm, f'gpu{gpu}', stage, settings['full'][stage])
                     write_yaml(stage_file, cfg)
-                    cfg = load_stage_config(paths, stage, stage_config=stage_file)
+                    cfg = load_stage_config(paths, stage, stage_config=str(stage_file))
                     if not (cfg.DATASET.PAIRED_AUGMENTATION and cfg.DATASET.PAIRED_WINDOW_SAMPLING):
                         raise ValueError(f'{name}/{stage} has unpaired augmentations or window sampling')
                     sample_plans.add((cfg.TRAINER.SEED, cfg.TRAINER.BATCH_SIZE, cfg.TRAINER.NUM_WORKERS))
