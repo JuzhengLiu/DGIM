@@ -183,12 +183,19 @@ class CoarseMatching(nn.Module):
             min_gt = min(self.train_pad_num_gt_min, num_matches_train) if num_gt else 0
             pred_budget = num_matches_train - min_gt
             num_matches_pred = len(b_ids)
+            paired_seed = data.get('window_sampling_seed')
+            # The number of predicted windows depends on the backbone. Keep the
+            # GT draw independent of that count and of other training batches.
+            pred_rng = gt_rng = None
+            if paired_seed is not None:
+                pred_rng = torch.Generator(device=_device).manual_seed(2 * paired_seed)
+                gt_rng = torch.Generator(device=_device).manual_seed(2 * paired_seed + 1)
             if num_matches_pred > pred_budget:
-                pred_indices = torch.randint(num_matches_pred, (pred_budget,), device=_device)
+                pred_indices = torch.randint(num_matches_pred, (pred_budget,), device=_device, generator=pred_rng)
                 b_ids, i_ids, j_ids, mconf = (v[pred_indices] for v in (b_ids, i_ids, j_ids, mconf))
             if num_gt:
                 # Fill the remaining windows with genuine homography correspondences.
-                gt_indices = torch.randint(num_gt, (num_matches_train - len(b_ids),), device=_device)
+                gt_indices = torch.randint(num_gt, (num_matches_train - len(b_ids),), device=_device, generator=gt_rng)
                 if 'window_teacher_prob' in data:
                     gt_indices = guide_windows(data, gt_indices)
                 b_ids = torch.cat((b_ids, data['spv_b_ids'][gt_indices]))

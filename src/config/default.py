@@ -118,6 +118,7 @@ _CN.DATASET.MGDPT_IMG_RESIZE = None
 _CN.DATASET.MGDPT_IMG_PAD = True
 _CN.DATASET.MGDPT_DF = 8
 _CN.DATASET.PAIRED_AUGMENTATION = False
+_CN.DATASET.PAIRED_WINDOW_SAMPLING = False
 _CN.DATASET.EXPOSURE_PROBABILITY = 0.0  # chance of reducing exposure in one pretraining view
 
 ##############  Trainer  ##############

@@ -28,6 +28,8 @@ class RepVGGBlock(nn.Module):
         self.deploy = deploy
         self.groups = groups
         self.in_channels = in_channels
+        self.out_channels = out_channels
+        self.context = None
 
         assert kernel_size == 3
         assert padding == 1
@@ -53,14 +55,13 @@ class RepVGGBlock(nn.Module):
 
     def forward(self, inputs):
         if hasattr(self, 'rbr_reparam'):
-            return self.nonlinearity(self.se(self.rbr_reparam(inputs)))
-
-        if self.rbr_identity is None:
-            id_out = 0
+            out = self.rbr_reparam(inputs)
         else:
-            id_out = self.rbr_identity(inputs)
-
-        return self.nonlinearity(self.se(self.rbr_dense(inputs) + self.rbr_1x1(inputs) + id_out))
+            id_out = 0 if self.rbr_identity is None else self.rbr_identity(inputs)
+            out = self.rbr_dense(inputs) + self.rbr_1x1(inputs) + id_out
+        if self.context is not None:
+            out = out + self.context(inputs)
+        return self.nonlinearity(self.se(out))
 
     #   Optional. This may improve the accuracy and facilitates quantization in some cases.
     #   1.  Cancel the original weight decay on rbr_dense.conv.weight and rbr_1x1.conv.weight.

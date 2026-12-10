@@ -49,6 +49,12 @@ class DGIM(nn.Module):
             self.fine_preprocess = FinePreprocess(config)
             self.fine_matching = FineMatching(config)
 
+    def _extract(self, image, *masks):
+        if self.config['backbone_type'] == 'RepVGGCrossScale' and masks[0] is not None:
+            mask = masks[0] if len(masks) == 1 else torch.cat(masks)
+            return self.backbone(image, mask)
+        return self.backbone(image)
+
     def forward(self, data, return_backbone=False):
         """
         Update:
@@ -68,7 +74,8 @@ class DGIM(nn.Module):
         })
 
         if data['hw0_i'] == data['hw1_i']:  # faster & better BN convergence
-            ret_dict = self.backbone(torch.cat([data['image0'], data['image1']], dim=0))
+            ret_dict = self._extract(torch.cat([data['image0'], data['image1']], dim=0),
+                                     data.get('mask0'), data.get('mask1'))
             feats_c = ret_dict['feats_c']
             data.update({
                 'feats_x2': ret_dict['feats_x2'],
@@ -76,7 +83,8 @@ class DGIM(nn.Module):
             })
             (feat_c0, feat_c1) = feats_c.split(data['bs'])
         else:  # handle different input shapes
-            ret_dict0, ret_dict1 = self.backbone(data['image0']), self.backbone(data['image1'])
+            ret_dict0 = self._extract(data['image0'], data.get('mask0'))
+            ret_dict1 = self._extract(data['image1'], data.get('mask1'))
             feat_c0 = ret_dict0['feats_c']
             feat_c1 = ret_dict1['feats_c']
             data.update({

@@ -1,6 +1,12 @@
 """Use the same numeric kernels in each DGIM training and scoring process."""
 
 import os
+import hashlib
+
+
+def pair_order_digest(indices):
+    """Hash a complete sequence of manifest indices, including the last partial batch."""
+    return hashlib.sha256(indices.detach().cpu().numpy().astype('<i8', copy=False).tobytes()).hexdigest()
 
 
 def configure_determinism():

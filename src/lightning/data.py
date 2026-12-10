@@ -11,6 +11,13 @@ from src.config.paths import load_paths
 from src.datasets.multi_modality import MultiModality
 
 
+def epoch_loader(dataset, batch_size, workers, pin_memory, seed, epoch):
+    # Reconstruct the identical epoch shuffle in continuous and resumed runs.
+    return DataLoader(dataset, batch_size=batch_size, num_workers=workers,
+                      pin_memory=pin_memory, shuffle=True, persistent_workers=False,
+                      generator=torch.Generator().manual_seed(seed + epoch))
+
+
 class MultiSceneDataModule(pl.LightningDataModule):
     def __init__(self, args, config):
         super().__init__()
@@ -76,15 +83,5 @@ class MultiSceneDataModule(pl.LightningDataModule):
             self.teacher_enabled and self.teacher_start_epoch <= epoch < self.teacher_stop_epoch
         )
         self.train_dataset.epoch = epoch
-        # Fresh workers observe the epoch's cache setting. The epoch seed also
-        # prevents a resumed loader from restarting the epoch-zero shuffle.
-        generator = torch.Generator().manual_seed(self.seed + epoch)
-        return DataLoader(
-            self.train_dataset,
-            batch_size=self.batch_size,
-            num_workers=self.num_workers,
-            pin_memory=self.pin_memory,
-            shuffle=True,
-            persistent_workers=False,
-            generator=generator,
-        )
+        return epoch_loader(self.train_dataset, self.batch_size, self.num_workers,
+                            self.pin_memory, self.seed, epoch)

@@ -1,10 +1,10 @@
-from .backbone import RepVGG_8_2_align
+from .backbone import REPVGG_NAMES, RepVGG_8_2_align
 from .coarse_studies import STUDY_STAGES
 from .experimental import BLOCKS, CoarseCNN
 from .repvit import RepViT_8_2
 
 
-BACKBONE_NAMES = {name.lower(): name for name in ('RepVGG', 'RepViT', 'RepViT14', *BLOCKS, *STUDY_STAGES)}
+BACKBONE_NAMES = {name.lower(): name for name in (*REPVGG_NAMES, 'RepViT', 'RepViT14', *BLOCKS, *STUDY_STAGES)}
 
 
 def build_backbone(config):
@@ -12,8 +12,8 @@ def build_backbone(config):
         raise ValueError(f"DGIM.ALIGN_CORNER {config['align_corner']} not supported.")
     if tuple(config['resolution']) != (8, 2):
         raise ValueError(f"DGIM.RESOLUTION {config['resolution']} not supported.")
-    if config['backbone_type'] == 'RepVGG':
-        return RepVGG_8_2_align(config['backbone'])
+    if config['backbone_type'] in REPVGG_NAMES:
+        return RepVGG_8_2_align(config['backbone'], config['backbone_type'])
     if config['backbone_type'] == 'RepViT':
         return RepViT_8_2(config['backbone'])
     if config['backbone_type'] == 'RepViT14':

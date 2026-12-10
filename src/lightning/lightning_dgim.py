@@ -15,7 +15,7 @@ from src.losses.dgim_loss import DGIMLoss
 from src.losses.decision_guidance import DECISION_MODES, prepare_positive_guidance
 from src.losses.teacher_loss import TEACHER_MODES, distillation_loss, teacher_weight
 from src.optimizers import build_optimizer, build_scheduler, optimizer_steps_per_epoch
-from src.utils.reproducibility import runtime_signature
+from src.utils.reproducibility import pair_order_digest, runtime_signature
 
 
 def config_to_dict(value, lowercase=False):
@@ -63,6 +63,7 @@ class PL_DGIM(pl.LightningModule):
         self._resume_runtime = None
         self.resume_data_epoch = 0
         self._epoch_totals = None
+        self._epoch_pair_ids = []
         if pretrained_ckpt:
             self._load_pretrained_matcher(pretrained_ckpt)
 
@@ -147,6 +148,9 @@ class PL_DGIM(pl.LightningModule):
             ),
             "log_dir": self.trainer.log_dir,
         }
+        if self._epoch_pair_ids:
+            order = torch.cat(self._epoch_pair_ids)
+            checkpoint["training_run"].update(pair_order_sha256=pair_order_digest(order), pair_count=order.numel())
 
     def on_load_checkpoint(self, checkpoint):
         self.initialization_checkpoint = checkpoint.get("training_run", {}).get("initialization_checkpoint")
@@ -191,7 +195,8 @@ class PL_DGIM(pl.LightningModule):
         for key in ("MGDPT_IMG_RESIZE", "MGDPT_IMG_PAD", "MGDPT_DF"):
             if saved.get("DATASET", {}).get(key) != self.training_config["DATASET"][key]:
                 raise ValueError(f"--resume requires unchanged DATASET.{key}.")
-        for key, default in (("PAIRED_AUGMENTATION", False), ("EXPOSURE_PROBABILITY", 0.0)):
+        for key, default in (("PAIRED_AUGMENTATION", False), ("EXPOSURE_PROBABILITY", 0.0),
+                             ("PAIRED_WINDOW_SAMPLING", False)):
             if saved.get("DATASET", {}).get(key, default) != self.training_config["DATASET"][key]:
                 raise ValueError(f"--resume requires unchanged DATASET.{key}.")
         self._resume_runtime = checkpoint.get("training_runtime")
@@ -237,8 +242,12 @@ class PL_DGIM(pl.LightningModule):
     def on_train_epoch_start(self):
         # Keep only detached sums, rather than an epoch of output/graph tensors.
         self._epoch_totals = torch.zeros(7, device=self.device, dtype=torch.float64)
+        self._epoch_pair_ids = []
 
     def training_step(self, batch, batch_idx):
+        if self.config.DATASET.PAIRED_WINDOW_SAMPLING:
+            batch["window_sampling_seed"] = self.config.TRAINER.SEED + self.current_epoch * 1000003 + batch_idx
+            self._epoch_pair_ids.append(batch["pair_id"].detach().reshape(-1))
         if self.config.DATASET.PAIRED_AUGMENTATION and batch_idx == 0:
             digest = hashlib.sha256()
             for key in ("pair_id", "image0", "image1"):

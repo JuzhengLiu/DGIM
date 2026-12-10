@@ -1,8 +1,25 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v25**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v26**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
 v23 及更早版本已完成的 CAdamW 实验保留原优化器和权重衰减 0.01。复现历史结果时使用对应版本和运行目录中的配置；开始 AdamW 对照时使用新运行目录，以便独立保存两阶段权重和逐轮评测。
+
+### v26 双卡八组全量训练
+
+两卡均使用种子 66、batch 8、AdamW。每张卡依下表顺序完成四组预训练，每组 25 轮；随后按同一顺序微调 25 轮，每个模型从自己的 P25 加载匹配器参数并重置微调优化器。开启原版难负例的两组只在预训练第 3 至 8 轮读取 ConvNeXt-Large 缓存。
+
+| GPU | 预训练与微调各自的执行顺序 |
+|---|---|
+| 0 | R1 浅层无向梯度 → R2 跨尺度通道门控 → R3 最后一次降采样前的弱低通 → R4 单个深层块的 7×7 深度卷积。四组均使用 RepVGG，关闭教师。 |
+| 1 | RepVGG 无教师 → RepVGG 原版难负例 → LSNet 无教师 → LSNet 原版难负例。 |
+
+在服务器仓库根目录激活 `ljz` 后运行。一个目录对应一组完整的双卡实验；续跑时使用相同目录。新实验选一个新目录。
+
+```bash
+bash scripts/start_v26_tmux.sh ../DGIM_outputs/training/v26_full_20261210
+```
+
+窗口为 `xipipei:v26-gpu0` 和 `xipipei:v26-gpu1`。两卡共用根目录的 `train.yml` 和 `protocol.yml`。各卡目录下的 `tmux.txt` 保存队列日志，训练进度在各组的 `pretrain.txt`、`finetune.txt`；`epoch_metrics.xlsx` 与逐轮 JSON 保存 890 对测试图的指标、损失和权重位置。权重保存在机器配置的 `checkpoint_dir/v26/` 下，每个试验根目录使用独立子目录。[八组配置](configs/v26_full.yml)
 
 ### v25 小样本教师对照
 
