@@ -34,9 +34,8 @@ def compare(reference, candidate, label):
 
 
 def expected_order(pairs, batch, seed, epochs):
-    # Read indices through the actual DataLoader, which consumes a worker base
-    # seed before its sampler first draws a permutation. A bare randperm differs.
-    return [pair_order_digest(torch.cat(list(epoch_loader(range(len(pairs)), batch, 0, False, seed, epoch))))
+    return [pair_order_digest(torch.cat(list(epoch_loader(range(len(pairs)), batch, 0, False, seed, epoch,
+                                                         paired=True))))
             for epoch in range(epochs)]
 
 

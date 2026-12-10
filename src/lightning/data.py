@@ -11,11 +11,20 @@ from src.config.paths import load_paths
 from src.datasets.multi_modality import MultiModality
 
 
-def epoch_loader(dataset, batch_size, workers, pin_memory, seed, epoch):
-    # Reconstruct the identical epoch shuffle in continuous and resumed runs.
+def epoch_loader(dataset, batch_size, workers, pin_memory, seed, epoch, *, paired=False):
+    generator = torch.Generator().manual_seed(seed + epoch)
+    sampler = None
+    if paired:
+        # Freeze the first legacy shuffle for this epoch. DataLoader normally
+        # draws a worker base seed before RandomSampler draws its permutation.
+        # Lightning may construct a second iterator when restoring an epoch;
+        # that must not silently advance the training-pair permutation.
+        sampler_rng = torch.Generator().manual_seed(seed + epoch)
+        torch.empty((), dtype=torch.int64).random_(generator=sampler_rng)
+        sampler = torch.randperm(len(dataset), generator=sampler_rng).tolist()
     return DataLoader(dataset, batch_size=batch_size, num_workers=workers,
-                      pin_memory=pin_memory, shuffle=True, persistent_workers=False,
-                      generator=torch.Generator().manual_seed(seed + epoch))
+                      pin_memory=pin_memory, shuffle=sampler is None, sampler=sampler,
+                      persistent_workers=False, generator=generator)
 
 
 class MultiSceneDataModule(pl.LightningDataModule):
@@ -84,4 +93,5 @@ class MultiSceneDataModule(pl.LightningDataModule):
         )
         self.train_dataset.epoch = epoch
         return epoch_loader(self.train_dataset, self.batch_size, self.num_workers,
-                            self.pin_memory, self.seed, epoch)
+                            self.pin_memory, self.seed, epoch,
+                            paired=self.config.DATASET.PAIRED_WINDOW_SAMPLING)

@@ -3,10 +3,31 @@ import unittest
 import torch
 
 from src.dgim.utils.coarse_matching import CoarseMatching
+from src.lightning.data import epoch_loader
 from src.utils.reproducibility import pair_order_digest
 
 
 class PairedWindowTests(unittest.TestCase):
+    def test_restored_iterator_and_continuous_epoch_use_the_same_complete_order(self):
+        data = range(37)  # Includes a partial batch.
+        previous = None
+        for epoch in range(3):
+            def make_loader(paired):
+                return epoch_loader(data, 8, 0, False, 66, epoch, paired=paired)
+
+            legacy_first = torch.cat(list(make_loader(False)))
+            continuous = torch.cat(list(make_loader(True)))
+            resumed = make_loader(True)
+            iter(resumed)  # Lightning's epoch-boundary restore starts an extra iterator.
+            self.assertTrue(torch.equal(torch.cat(list(resumed)), continuous))
+            next(iter(resumed))  # Simulate a setup iterator that prefetches a batch.
+            self.assertTrue(torch.equal(torch.cat(list(resumed)), continuous))
+            self.assertTrue(torch.equal(legacy_first, continuous))
+            self.assertEqual(continuous.sort().values.tolist(), list(data))
+            if previous is not None:
+                self.assertFalse(torch.equal(previous, continuous))
+            previous = continuous
+
     def test_prediction_subsampling_does_not_shift_the_ground_truth_draw(self):
         model = CoarseMatching(dict(thr=.5, border_rm=0, train_coarse_percent=1.,
                                     train_pad_num_gt_min=8, dsmax_temperature=.1))
