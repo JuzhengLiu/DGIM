@@ -1,8 +1,29 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v28**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v29**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
 v23 及更早版本已完成的 CAdamW 实验保留原优化器和权重衰减 0.01。复现历史结果时使用对应版本和运行目录中的配置；开始 AdamW 对照时使用新运行目录，以便独立保存两阶段权重和逐轮评测。
+
+### v29 双卡同步切换训练阶段
+
+[六组配置](configs/v29_full.yml) 沿用 v28 的 512×512 灰度输入、FP32、种子 66、AdamW 和无教师设置。两张卡各执行两批实验。每批完成本阶段所有轮次与评测后才进入下一批。
+
+| 显卡 | 第一批并行，各 batch 4 | 第二批单跑，batch 8 |
+|---|---|---|
+| GPU 0 | A1 RepVGG 和 A2 RepVGG 关闭亚像素梯度 | B2 LSNet＋弱抗混叠＋R2＋R4 |
+| GPU 1 | A3 LSNet 和 A4 LSNet 关闭亚像素梯度 | B1 LSNet＋弱抗混叠 |
+
+两张卡都完成全部 25 轮预训练及评测后，再按表中顺序分别从各自 P25 微调 25 轮。提前完成的卡显示 `waiting_for_pretrains`，等待另一卡写完最后一份评估和工作簿。每轮保存检查点并在本卡评测 890 对图像。同卡评测串行，每个并行训练进程的 PyTorch 显存分配额度为整卡的 45%。
+
+B1 和 B2 在 1/4 到 1/8 降采样前混入 12.5% 低通特征。B2 的 R2 根据两层特征调节 1/4 通道，初始为恒等映射。R4 在倒数第二个 1/8 块的局部分支、SE 之前加入一个零系数起步的 7×7 深度卷积。B2 比 B1 多 27,349 个可训练参数。比较这两组可观察 R2 与 R4 的共同作用。
+
+在服务器仓库根目录激活 `ljz` 后运行。续跑使用相同的目录，另开实验请换新目录。
+
+```bash
+bash scripts/start_v29_tmux.sh ../DGIM_outputs/training/v29_full_20261214
+```
+
+脚本创建 `xipipei:v29-gpu0` 和 `xipipei:v29-gpu1`。实验根目录下的 `protocol.yml` 与 `train.yml` 固定配置和训练清单。每张卡各有 `gpuN/tmux.txt`、`gpuN/state.yml`、`gpuN/epoch_metrics.xlsx`，各实验另有 `pretrain.txt`、`finetune.txt` 和逐轮 `metrics/`。权重保存在 `checkpoint_dir/v29/<实验目录哈希>/<实验名>/<阶段>/gpuN/`。
 
 ### v28 亚像素梯度对照与 LSNet 改进
 
