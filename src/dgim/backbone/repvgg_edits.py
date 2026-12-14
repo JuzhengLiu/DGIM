@@ -1,4 +1,4 @@
-"""Single-module interventions on DGIM's RepVGG pyramid."""
+"""Single-module interventions on DGIM's RepVGG and LSNet pyramids."""
 
 import torch
 import torch.nn as nn
@@ -53,10 +53,11 @@ class CrossScaleChannelGate(nn.Module):
 
 
 class WeakLowPass(nn.Module):
-    """Blend 25% centered binomial filtering into the input of the stride-2 block."""
+    """Blend centered binomial filtering into the input of the stride-2 block."""
 
-    def __init__(self, channels):
+    def __init__(self, channels, blend=0.25):
         super().__init__()
+        self.blend = blend
         taps = torch.tensor([1., 2., 1.]) / 4
         kernel = torch.outer(taps, taps).expand(channels, 1, 3, 3).contiguous()
         self.register_buffer('kernel', kernel)
@@ -65,7 +66,7 @@ class WeakLowPass(nn.Module):
         smooth = F.conv2d(x, self.kernel, padding=1, groups=x.shape[1])
         # Normalize truncated kernels at the image edges without shifting their centers.
         support = F.conv2d(x.new_ones((1, 1, *x.shape[-2:])), self.kernel[:1], padding=1)
-        return 0.75 * x + 0.25 * (smooth / support)
+        return (1 - self.blend) * x + self.blend * (smooth / support)
 
 
 class DepthwiseContext(nn.Module):

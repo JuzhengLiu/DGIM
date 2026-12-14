@@ -50,7 +50,7 @@ class DGIM(nn.Module):
             self.fine_matching = FineMatching(config)
 
     def _extract(self, image, *masks):
-        if self.config['backbone_type'] == 'RepVGGCrossScale' and masks[0] is not None:
+        if self.config['backbone_type'] in ('RepVGGCrossScale', 'LSNetCrossScale') and masks[0] is not None:
             mask = masks[0] if len(masks) == 1 else torch.cat(masks)
             return self.backbone(image, mask)
         return self.backbone(image)

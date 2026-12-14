@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .repvgg_edits import CrossScaleChannelGate, WeakLowPass
+
 
 def conv_stage(inp, out, stride):
     return nn.Sequential(nn.Conv2d(inp, out, 3, stride, 1, bias=False),
@@ -125,7 +127,7 @@ BLOCKS = {'InceptionNeXt': InceptionNeXtBlock, 'PKIv2': PolyKernelBlock,
 
 
 class CoarseCNN(nn.Module):
-    def __init__(self, config, block=None, *, stage_factory=None):
+    def __init__(self, config, block=None, *, stage_factory=None, variant=None):
         super().__init__()
         if tuple(config['block_dims']) != (128, 196, 256):
             raise ValueError('The experimental DGIM pyramids require BLOCK_DIMS=[128,196,256].')
@@ -143,11 +145,17 @@ class CoarseCNN(nn.Module):
             self.blocks.apply(init_conv)
         else:
             self.blocks = stage_factory(384)
+        # Add each intervention only after the entire reference LSNet is initialized.
+        self.gate = CrossScaleChannelGate(128, 196) if variant == 'LSNetCrossScale' else None
+        self.lowpass = WeakLowPass(196, blend=0.125) if variant == 'LSNetAntiAlias' else None
 
-    def forward(self, x):
+    def forward(self, x, mask=None):
         x1 = self.half_res(x)
         x2 = self.quarter_res(x1)
-        x = self.down(x2)
+        if self.gate is not None:
+            x2 = self.gate(x1, x2, mask)
+        # Blur only the decimation path, retaining sharp features for fine matching.
+        x = self.down(self.lowpass(x2) if self.lowpass is not None else x2)
         if self.recompute_blocks and self.training and torch.is_grad_enabled():
             from .coarse_studies import checkpoint_block
             for block in self.blocks:

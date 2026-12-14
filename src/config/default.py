@@ -53,6 +53,7 @@ _CN.DGIM.FINE.D_MODEL = 128  # default: 128
 _CN.DGIM.FINE.D_FFN = 128  # default: 128
 _CN.DGIM.FINE.DSMAX_TEMPERATURE = 0.1
 _CN.DGIM.FINE.THR = 0.1
+_CN.DGIM.FINE.NO_GRAD_MATCH = False  # True reproduces no_grad over get_fine_match, including the MLP
 
 # 5. DGIM Losses
 # -- # coarse-level

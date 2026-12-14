@@ -174,6 +174,8 @@ class PL_DGIM(pl.LightningModule):
                             "PROTECT_FACTOR": 0.25, "RESCUE_WEIGHT": 0.005, **settings}
             if section == "DGIM":
                 settings = {"SHARED_HEAD_SEED": -1, **settings}
+                # Checkpoints predating the ablation trained the subpixel MLP.
+                settings["FINE"] = {"NO_GRAD_MATCH": False, **settings.get("FINE", {})}
             if settings != self.training_config[section]:
                 raise ValueError(f"--resume requires the same {section} configuration as the checkpoint.")
         # Maximum epochs may be extended. Stage, optimization, and distillation

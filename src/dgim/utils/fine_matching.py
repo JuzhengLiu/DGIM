@@ -1,3 +1,5 @@
+from contextlib import nullcontext
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -11,6 +13,7 @@ class FineMatching(nn.Module):
         self.temperature = config['fine']['dsmax_temperature']
         self.W_f = config['fine_window_size']
         self.fine_thr = config['fine']['thr']
+        self.no_grad_match = config['fine'].get('no_grad_match', False)
         dim_f = config['backbone']['block_dims'][0]
         self.subpixel_mlp = nn.Sequential(nn.Linear(2 * dim_f, 2 * dim_f, bias=False),
                                           nn.LeakyReLU(inplace=True),
@@ -48,8 +51,10 @@ class FineMatching(nn.Module):
         conf_matrix_fine = F.softmax(sim_matrix, 1) * F.softmax(sim_matrix, 2)
         data.update({'conf_matrix_fine': conf_matrix_fine})
 
-        # predict fine-level and sub-pixel matches from conf_matrix
-        data.update(**self.get_fine_match(conf_matrix_fine, feat_f0_unfold, feat_f1_unfold, data))
+        # The original no_grad scope covers selection and the offset MLP.
+        # Keep the confidence matrix above differentiable for the fine loss.
+        with torch.no_grad() if self.no_grad_match else nullcontext():
+            data.update(**self.get_fine_match(conf_matrix_fine, feat_f0_unfold, feat_f1_unfold, data))
 
     def get_fine_match(self, conf_matrix_fine, feat_f0_unfold, feat_f1_unfold, data):
         """
@@ -67,8 +72,7 @@ class FineMatching(nn.Module):
         """
         W_f = self.W_f
 
-        # Only the discrete selection is detached. The selected feature vectors
-        # below must retain gradients for the subpixel MLP and its input features.
+        # Discrete selection is detached in both variants.
         b_ids, i_ids, j_ids, mconf = self._select_matches(conf_matrix_fine)
         if data.get('count_fine_windows'):
             data['retained_windows'] = b_ids[mconf != 0].unique().numel()
