@@ -66,6 +66,7 @@ def metadata(path):
     return dict(checkpoint=str(path.resolve()), run=run["run_name"], arm=trainer["EXP_NAME"],
                 stage=run["stage"], epoch=int(obj["epoch"]) + 1, step=int(obj["global_step"]),
                 batch=trainer["BATCH_SIZE"], optimizer=trainer["OPTIMIZER"], teacher=config["TEACHER"],
+                no_grad_match=config.get("DGIM", {}).get("FINE", {}).get("NO_GRAD_MATCH", False),
                 pair_order_sha256=run.get("pair_order_sha256"), pair_count=run.get("pair_count"),
                 seed=trainer.get("SEED"), paired_augmentation=config.get("DATASET", {}).get("PAIRED_AUGMENTATION"),
                 exposure_probability=config.get("DATASET", {}).get("EXPOSURE_PROBABILITY"),

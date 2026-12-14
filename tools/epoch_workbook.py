@@ -95,7 +95,8 @@ def _rows(record):
               record.get("seed"), record.get("paired_augmentation"), record.get("exposure_probability"),
               teacher.get("PROTECT_FACTOR") if enabled and teacher.get("MODE") in
               ("decision_rank_protect", "decision_rank_sham") else None,
-              teacher.get("RESCUE_WEIGHT") if enabled and teacher.get("MODE") == "decision_rank_rescue" else None)
+              teacher.get("RESCUE_WEIGHT") if enabled and teacher.get("MODE") == "decision_rank_rescue" else None,
+              record.get("no_grad_match"))
     return (record["arm"], stage != "pretrain", epoch), summary, details, config
 
 
@@ -135,9 +136,9 @@ def publish_epoch_workbook(root, required=None):
                          "教师权重上限", "Ramp 轮数", "Stop (0-based)", "初始化权重", "被测权重",
                          "权重 SHA-256", "测试集 SHA-256", "推理 GPU", "骨干", "打乱教师",
                          "Start (0-based)", "训练种子", "同样本同轮配对增强", "单侧曝光扰动概率",
-                         "保护图对排序系数", "补救项峰值权重"),
+                         "保护图对排序系数", "补救项峰值权重", "get_fine_match 禁用梯度"),
                          (30, 12, 10, 42, 10, 14, 25, 16, 14, 18, 55, 55, 68, 68, 48, 20, 14, 18,
-                          14, 24, 22, 20, 20))
+                          14, 24, 22, 20, 20, 30))
         for _, summary, details, config in records:
             all_rows.append(summary)
             for detail in details:
