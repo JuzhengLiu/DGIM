@@ -1,8 +1,30 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v27**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v28**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
 v23 及更早版本已完成的 CAdamW 实验保留原优化器和权重衰减 0.01。复现历史结果时使用对应版本和运行目录中的配置；开始 AdamW 对照时使用新运行目录，以便独立保存两阶段权重和逐轮评测。
+
+### v28 亚像素梯度对照与 LSNet 改进
+
+[六组配置](configs/v28_full.yml) 均关闭 DINOv3，使用 512×512 灰度输入、FP32、AdamW、种子 66 和粗匹配层的梯度检查点。每张卡独立按表内顺序完成全部预训练，再按相同顺序微调。各组从头预训练 25 轮，微调从本组 P25 的匹配器参数开始，使用新的优化器再训练 25 轮。
+
+| GPU | 第一组 | 第二组 |
+|---|---|---|
+| 0 | RepVGG 正常梯度与 `_nograd` 并行，各 batch 4 | LSNet 正常梯度与 `_nograd` 并行，各 batch 4 |
+| 1 | LSNet 弱抗混叠，batch 8 | LSNet 跨尺度通道门控，batch 8 |
+
+GPU 0 每组有两个独立进程，各自保存优化器与权重。两路完成当前阶段和评测后才切换到下一组。同卡评测排队执行。每张卡的内层列表指定并发组，显存不足时可以在新实验中把两项拆成两个单项列表。31.5 GB 是整卡峰值的记录参考，超过后不会自动停止。
+
+- `no_grad: true` 在两个阶段都设置 `DGIM.FINE.NO_GRAD_MATCH`，覆盖整个 `get_fine_match`。亚像素 MLP 保留前向计算和损失记录，其权重保持初值，亚像素损失也不再回传到上游特征。粗匹配与细匹配置信度损失仍训练。只在同骨干、相同 batch 内比较该开关。
+- 弱抗混叠只在 1/4 到 1/8 降采样前混入 12.5% 低通特征，保留细匹配的 1/4 原特征。跨尺度门控使用 1/2、1/4 两层信息调节 1/4 通道，初始为恒等映射。两项分别与相同 batch 的 LSNet 无教师基线比较。
+
+需要启动正式训练时，在仓库根目录激活 `ljz` 后执行以下命令。中断后同一命令可接续，另开实验请更换目录。
+
+```bash
+bash scripts/start_v28_tmux.sh ../DGIM_outputs/training/v28_full
+```
+
+脚本在 `xipipei` 创建 `v28-gpu0` 和 `v28-gpu1` 窗口。实验目录保存 `train.yml` 和 `protocol.yml`。每张卡的 `gpu0/` 或 `gpu1/` 中有 `tmux.txt`、`state.yml` 和 `epoch_metrics.xlsx`。每组的 `pretrain.txt`、`finetune.txt` 与 `metrics/` 记录实际训练、逐轮损失及 890 对测试结果。每轮检查点存入 `checkpoint_dir/v28/<实验目录哈希>/<组名>/<阶段>/gpuN/`。同卡并行时“训练整卡峰值”包含另一进程的显存。
 
 ### v26 双卡八组全量训练
 
