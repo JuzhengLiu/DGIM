@@ -3,6 +3,8 @@
 seed: 66
 board_limit_gb: 31.5
 gpu_headroom_gb: null
+# 同卡双进程各使用 45% 的 PyTorch 分配额度，余量给 CUDA 上下文和外部占用。
+parallel_memory_fraction: 0.45
 full: {pretrain: 25, finetune: 25}
 trainer:
   OPTIMIZER: adamw

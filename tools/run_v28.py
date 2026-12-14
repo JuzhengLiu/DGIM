@@ -19,8 +19,10 @@ def build_stage_config(settings, name, stage, epochs):
     """Use identical model, data, batch and gradient flags for probes and full training."""
     options = settings["arms"][name]
     arm = spec(settings, name, options["batch"])
-    lane = next(key for key in ("gpu0", "gpu1") if any(name in group for group in settings[key]))
+    lane, group = next((key, group) for key in ("gpu0", "gpu1") for group in settings[key] if name in group)
     config = stage_config(settings, arm, lane, stage, epochs)
+    if len(group) > 1:
+        config["TRAINER"]["CUDA_MEMORY_FRACTION"] = settings["parallel_memory_fraction"]
     config["DGIM"]["FINE"] = {"NO_GRAD_MATCH": options["no_grad"]}
     return config
 

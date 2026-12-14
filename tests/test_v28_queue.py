@@ -39,6 +39,7 @@ class GroupedQueueTests(unittest.TestCase):
                 self.assertEqual((trainer["OPTIMIZER"], trainer["BATCH_SIZE"], trainer["SEED"]),
                                  ("adamw", batch, 66))
                 self.assertEqual((trainer["MAX_EPOCHS"], trainer["SAVE_EVERY_N_EPOCHS"]), (25, 1))
+                self.assertEqual(trainer.get("CUDA_MEMORY_FRACTION", 1.), .45 if batch == 4 else 1.)
                 self.assertFalse(trainer["EARLY_STOP_ENABLED"])
                 self.assertEqual(config["DGIM"]["BACKBONE_TYPE"], backbone)
                 self.assertIs(config["DGIM"]["FINE"]["NO_GRAD_MATCH"], no_grad)

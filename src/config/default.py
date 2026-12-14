@@ -133,6 +133,7 @@ _CN.TRAINER.DEVICES = 1
 _CN.TRAINER.NUM_NODES = 1
 _CN.TRAINER.ACCELERATOR = 'gpu'
 _CN.TRAINER.PRECISION = '32-true'
+_CN.TRAINER.CUDA_MEMORY_FRACTION = 1.0  # share the allocator budget only for concurrent processes
 _CN.TRAINER.CHECKPOINT_COARSE = False  # recompute coarse Transformer layers during backward
 _CN.TRAINER.ACCUMULATE_GRAD_BATCHES = 1
 _CN.TRAINER.EXP_NAME = None  # None selects repvit_dino, repvit, or repvgg from model settings

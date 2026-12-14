@@ -66,6 +66,7 @@ def main():
     args = parse_args()
     configure_determinism()
     config, paths = prepare_training(args)
+    fraction = config.TRAINER.CUDA_MEMORY_FRACTION
     if args.gpu_headroom_gb is not None or args.board_limit_gb is not None:
         if args.accelerator != 'gpu' or args.devices != 1 or (args.gpu_headroom_gb is not None and args.gpu_headroom_gb <= 0):
             raise ValueError('--gpu-headroom-gb requires a positive reserve and one GPU.')
@@ -82,9 +83,13 @@ def main():
             limit = min(limit, board_budget + torch.cuda.memory_reserved(0) - 0.8e9)
         if limit <= 0:
             raise RuntimeError('Insufficient GPU memory for the configured free-space reserve.')
-        torch.cuda.set_per_process_memory_fraction(min(limit / total, 1.0), 0)
+        fraction = min(limit / total, fraction)
         logger.info('CUDA allocator limit {:.2f} GB, requested headroom {} GB, board limit {} GB',
                     limit / 1e9, args.gpu_headroom_gb, args.board_limit_gb)
+    if fraction < 1.0 and args.accelerator == 'gpu':
+        # A lone worker must not cache a cuDNN convolution plan that needs its peer's memory.
+        torch.cuda.set_per_process_memory_fraction(fraction, 0)
+        logger.info('CUDA allocator share per training process: {:.0%}', fraction)
     pl.seed_everything(config.TRAINER.SEED, workers=True)
     model = PL_DGIM(config, pretrained_ckpt=args.pretrained_checkpoint)
     data_module = MultiSceneDataModule(args, config)
