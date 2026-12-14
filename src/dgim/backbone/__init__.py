@@ -4,7 +4,7 @@ from .experimental import BLOCKS, CoarseCNN
 from .repvit import RepViT_8_2
 
 
-LSNET_VARIANTS = ('LSNetAntiAlias', 'LSNetCrossScale')
+LSNET_VARIANTS = ('LSNetAntiAlias', 'LSNetCrossScale', 'LSNetAAContextGate')
 BACKBONE_NAMES = {name.lower(): name for name in
                   (*REPVGG_NAMES, 'RepViT', 'RepViT14', *BLOCKS, *STUDY_STAGES, *LSNET_VARIANTS)}
 

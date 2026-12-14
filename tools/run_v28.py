@@ -31,6 +31,9 @@ class GroupedQueue(FullQueue):
     def stage_config(self, arm, stage, end):
         return build_stage_config(self.settings, arm["name"], stage, end)
 
+    def before_finetune(self):
+        """v28 lanes advance independently. Cross-card studies can synchronize here."""
+
     def run_group(self, stage, group):
         completed = self.state["completed"]
         pending = [name for name in group if f"{stage}/{name}" not in completed]
@@ -66,6 +69,8 @@ class GroupedQueue(FullQueue):
     def run_stages(self):
         try:
             for stage in ("pretrain", "finetune"):
+                if stage == "finetune":
+                    self.before_finetune()
                 for group in self.settings[f"gpu{self.gpu}"]:
                     self.run_group(stage, group)
         except (Exception, KeyboardInterrupt):
@@ -77,12 +82,12 @@ class GroupedQueue(FullQueue):
         self.log("All pretrains, fine-tunes and per-epoch evaluations are complete.")
 
 
-def main():
-    cli = argparse.ArgumentParser(description=__doc__)
+def main(queue_type=GroupedQueue, version="v28", description=__doc__):
+    cli = argparse.ArgumentParser(description=description)
     cli.add_argument("--gpu", type=int, required=True, choices=(0, 1))
     cli.add_argument("--run-dir", required=True, type=Path, help="Shared root for both GPU lanes")
     cli.add_argument("--paths", type=Path, help="Machine-specific path YML")
-    cli.add_argument("--config", type=Path, help="Override configs/v28_full.yml in a new study")
+    cli.add_argument("--config", type=Path, help=f"Override configs/{version}_full.yml in a new study")
     cli.add_argument("--verify-pairs", type=int, help="Use a deterministic subset in a separate study")
     args = cli.parse_args()
     root = args.run_dir.resolve()
@@ -92,12 +97,12 @@ def main():
         paths = load_paths(args.paths)
         config = args.config
         if config is None and not (root / "protocol.yml").exists():
-            config = REPO / "configs/v28_full.yml"
+            config = REPO / f"configs/{version}_full.yml"
         settings, selected = prepare_protocol(root, paths, config, args.verify_pairs)
         key = hashlib.sha256(str(root).encode()).hexdigest()[:12]
-        paths = isolated_paths(paths, root, Path(paths["checkpoint_dir"]) / "v28" / key)
+        paths = isolated_paths(paths, root, Path(paths["checkpoint_dir"]) / version / key)
         freeze_training_paths(lane / "paths.yml", paths)
-        queue = GroupedQueue(lane, args.gpu, paths, settings, [])
+        queue = queue_type(lane, args.gpu, paths, settings, [])
         queue.log(f"{selected['selected']} training pairs ({selected['selection_sha256']}), "
                   f"seed {settings['seed']}, stages {settings['full']}, groups {settings[lane.name]}")
         queue.run_stages()

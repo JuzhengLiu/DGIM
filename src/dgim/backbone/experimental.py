@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .repvgg_edits import CrossScaleChannelGate, WeakLowPass
+from .repvgg_edits import CrossScaleChannelGate, DepthwiseContext, WeakLowPass
 
 
 def conv_stage(inp, out, stride):
@@ -146,8 +146,13 @@ class CoarseCNN(nn.Module):
         else:
             self.blocks = stage_factory(384)
         # Add each intervention only after the entire reference LSNet is initialized.
-        self.gate = CrossScaleChannelGate(128, 196) if variant == 'LSNetCrossScale' else None
-        self.lowpass = WeakLowPass(196, blend=0.125) if variant == 'LSNetAntiAlias' else None
+        combined = variant == 'LSNetAAContextGate'
+        self.gate = CrossScaleChannelGate(128, 196) if combined or variant == 'LSNetCrossScale' else None
+        self.lowpass = WeakLowPass(196, blend=0.125) if combined or variant == 'LSNetAntiAlias' else None
+        if combined:
+            # Mirror R4 at the penultimate /8 block, before the local mixer's SE.
+            mixer = self.blocks[-2].mix
+            mixer.context = DepthwiseContext(mixer.square.conv.in_channels)
 
     def forward(self, x, mask=None):
         x1 = self.half_res(x)

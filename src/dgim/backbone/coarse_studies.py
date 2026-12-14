@@ -165,9 +165,13 @@ class LocalSEMixer(nn.Module):
         self.square = ConvBN(width, width, 3, padding=1, groups=width)
         self.point = ConvBN(width, width, 1, groups=width)
         self.se = SqueezeExcite(width)
+        self.context = None
 
     def forward(self, x):
-        return self.se(x + self.square(x) + self.point(x))
+        mixed = x + self.square(x) + self.point(x)
+        if self.context is not None:
+            mixed = mixed + self.context(x)
+        return self.se(mixed)
 
 
 class LSBlock(nn.Module):

@@ -1,0 +1,23 @@
+# v29 关闭教师。两卡全部预训练及评估完成后，才从各自 P25 开始微调。
+# 每个内层列表是一个并发组，组与组串行。31.5 GB 仅作整卡观测参考。
+seed: 66
+board_limit_gb: 31.5
+gpu_headroom_gb: null
+# 同卡双进程各使用 45% 的 PyTorch 分配额度，余量给 CUDA 上下文和外部占用。
+parallel_memory_fraction: 0.45
+full: {pretrain: 25, finetune: 25}
+trainer:
+  OPTIMIZER: adamw
+  ADAMW_DECAY: 0.1
+  CHECKPOINT_COARSE: true
+  SAVE_EVERY_N_EPOCHS: 1
+dataset: {PAIRED_AUGMENTATION: true, PAIRED_WINDOW_SAMPLING: true}
+arms:
+  repvgg_b4:        {backbone: RepVGG, batch: 4, no_grad: false, teacher: false}
+  repvgg_b4_nograd: {backbone: RepVGG, batch: 4, no_grad: true,  teacher: false}
+  lsnet_b4:         {backbone: LSNet,  batch: 4, no_grad: false, teacher: false}
+  lsnet_b4_nograd:  {backbone: LSNet,  batch: 4, no_grad: true,  teacher: false}
+  lsnet_aa_b8:      {backbone: LSNetAntiAlias,  batch: 8, no_grad: false, teacher: false}
+  lsnet_combo_b8:   {backbone: LSNetAAContextGate, batch: 8, no_grad: false, teacher: false}
+gpu0: [[repvgg_b4, repvgg_b4_nograd], [lsnet_combo_b8]]
+gpu1: [[lsnet_b4, lsnet_b4_nograd], [lsnet_aa_b8]]
