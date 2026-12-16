@@ -192,7 +192,7 @@ class PL_DGIM(pl.LightningModule):
                     if "FINE_STUDY" in self.training_config[section]:
                         settings["FINE_STUDY"] = self.training_config[section]["FINE_STUDY"]
                 # Older studies never read the P20-specific settings.
-                if "FINE_STUDY" in settings and self.fine_mode not in P20_STUDIES:
+                if "FINE_STUDY" in settings and settings["FINE_STUDY"].get("MODE") not in P20_STUDIES:
                     settings["FINE_STUDY"] = {**self.training_config[section].get("FINE_STUDY", {}),
                                               **settings["FINE_STUDY"]}
             if settings != self.training_config[section]:

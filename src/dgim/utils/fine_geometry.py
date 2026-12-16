@@ -78,7 +78,7 @@ def _teacher_evidence(data, pair, u, v):
     banks = []
     for view in (0, 1):
         f, mask = _teacher(data, view)
-        b, c, h, w = f.shape
+        h, w = f.shape[-2:]
         feat = F.normalize(f.flatten(2).transpose(1, 2).float(), dim=-1)
         valid = mask.flatten(1) & (feat.square().sum(-1) > .5)
         stride = max(1, min(h, w) // 8)
@@ -164,10 +164,18 @@ def _conflicts(x, y, pair, p, eligible):
         candidate = (at < len(p)) & (key[ix] == key[:, None]) & eligible[ix]
         # A repeated sample of the very same edge cannot be its own competitor.
         candidate &= (edge[ix] != edge[:, None]).any(-1)
+        # The v30 sampler draws with replacement. Count each competing edge
+        # once even when a different window shares its exact two endpoints.
+        partner = other[ix]
+        prior = torch.arange(9, device=p.device)
+        duplicate = ((partner[:, :, None] == partner[:, None, :]).all(-1)
+                     & candidate[:, None, :] & (prior[:, None] > prior))
+        candidate &= ~duplicate.any(-1)
         separation = (other[ix] - other[:, None]).float().square().sum(-1)
         return ix, candidate * (separation / 4).clamp_max(1)
 
     row, col = near(x, y), near(y, x)
+
     def mass(z, rivals):
         index, strength = rivals
         return (z[index] * strength).sum(-1)
@@ -175,8 +183,8 @@ def _conflicts(x, y, pair, p, eligible):
     # Soft capacity allows multiple nearby matches under magnification.
     q = p
     for _ in range(2):
-        q = p / (.1 + p + mass(q, row))
-        q = p / (.1 + p + mass(q, col))
+        q = q / (.1 + q + mass(q, row))
+        q = q / (.1 + q + mass(q, col))
     r, c = mass(p, row), mass(p, col)
     return torch.stack((q, r, c, q-p), 1), (r+c > 0)
 

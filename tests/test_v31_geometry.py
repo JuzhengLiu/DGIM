@@ -128,8 +128,9 @@ class GeometryTests(unittest.TestCase):
         p = torch.full((5,), .5)
         _, active = _conflicts(x, y, batch, p, eligible)
         self.assertFalse(active[eligible].any())
-        _, active = _conflicts(x, y, batch, p, torch.ones_like(eligible))
+        features, active = _conflicts(x, y, batch, p, torch.ones_like(eligible))
         self.assertEqual(active.tolist(), [True, True, False, True, False])
+        self.assertAlmostEqual(features[3, 1].item(), .5)
 
 
 if __name__ == '__main__':
