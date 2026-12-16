@@ -1,8 +1,30 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v29**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v30**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
 v23 及更早版本已完成的 CAdamW 实验保留原优化器和权重衰减 0.01。复现历史结果时使用对应版本和运行目录中的配置；开始 AdamW 对照时使用新运行目录，以便独立保存两阶段权重和逐轮评测。
+
+### v30 只微调 LSNet 的八组细匹配实验
+
+用 [v30_full.yml](configs/v30_full.yml) 启动两张卡，每张卡同时训练两组。每组使用正常亚像素梯度、种子 66、batch 4、AdamW、全量数据和 8 轮微调。第 1–5 轮学习率为 0.000125，第 6–8 轮为 0.0000625。每轮保留一份检查点，在本卡排队评测 890 对图像并更新 Excel。
+
+| 显卡 | 第一批并行 | 第二批并行 |
+|---|---|---|
+| GPU 0 | L2 错误峰值监督、L4 局部描述子幅值校准 | L6 教师加权错误峰值、L5 深浅层自适应融合 |
+| GPU 1 | L1 原始微调、L8 局部关系蒸馏 | L3 匹配可靠性预测、L7 跨模态三元组蒸馏 |
+
+将 v29 A3 的 P20 和 P25 放到 [paths.yml](configs/paths.yml) 中的 `v30_lsnet_pretrain_dir`，也可在 `configs/paths.local.yml` 指定现有目录。L1 用 P20，其余组用 P25。首次只加载匹配器，后续每轮恢复本组完整状态。L3 和 L5 的新增分支从恒等映射开始。
+
+L6、L7、L8 按 `fine_study.TEACHER_SCHEDULE` 使用干净图像的 DINOv3 ConvNeXt-Large 缓存，学生接收原有的微调增强。强度依次为 0.5、1、1、1、1、0.5、0、0。最后两轮不读取缓存，L6 继续 L2 的基础监督。各组的 `teacher: false` 只关闭原有预训练教师。推理均无需教师。工作簿的 `guide/fine_aux` 是加权后辅助项，L6 的 `guide/teacher_delta` 是相对同一批无教师困难负样本损失的差值，可为负数。
+
+激活训练环境，在仓库根目录运行以下命令。恢复实验时使用相同目录，修改配置后另选新目录。单组失败时同卡其余实验继续，重启会跳过已完成组。
+
+```bash
+bash scripts/start_v30_tmux.sh ../DGIM_outputs/training/v30_finetune_20261216
+tmux attach -t xipipei
+```
+
+在实验目录的 `gpu0`、`gpu1` 下查看 `tmux.txt`、`queue.txt`、各组的 `finetune.txt` 和 `epoch_metrics.xlsx`。每张卡的 `paths.yml` 记录该批权重的独立存放目录。
 
 ### v29 双卡同步切换训练阶段
 
