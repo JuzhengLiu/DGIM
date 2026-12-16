@@ -5,6 +5,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from src.config.fine_study import P20_STUDIES
+
 
 class FineMatching(nn.Module):
     """FineMatching with s2d paradigm"""
@@ -99,6 +101,9 @@ class FineMatching(nn.Module):
                 'mkpts1_f' (torch.Tensor): [M, 2]}
         """
         M, WW, C = feat_f0_unfold.shape
+        if not self.training and data.get('count_fine_windows') and self.mode in P20_STUDIES:
+            # No ground truth enters the matcher. Empty inputs are also counted.
+            data['fine_trace'] = {}
 
         # corner case: if no coarse matches found
         if M == 0 and not self.training:
@@ -236,6 +241,11 @@ class FineMatching(nn.Module):
             data['fine_peak_scores'] = conf_matrix_fine[b_ids, i_ids, j_ids]
         if data.get('count_fine_windows'):
             data['retained_windows'] = b_ids[mconf != 0].unique().numel()
+            if not self.training and self.mode in P20_STUDIES:
+                data['fine_trace'] = dict(win=b_ids, i=i_ids, j=j_ids, src=mkpts0_f, dst=mkpts1_f,
+                                          kept=mconf != 0, threshold=self.fine_thr)
+                if self.mode == 'M03':
+                    data['fine_trace']['near'] = self.refinement.near
 
         # These matches are the current prediction (for visualization)
         fine_matches = {

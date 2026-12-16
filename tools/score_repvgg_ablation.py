@@ -1,6 +1,7 @@
 """Score one ablation arm's final pretrain and finetune matchers, then update a shared workbook."""
 
 import argparse
+import base64
 from collections import Counter, defaultdict
 import hashlib
 import io
@@ -21,6 +22,7 @@ import torch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from src.config.paths import load_paths
+from src.dgim.utils.fine_diagnostics import FINE_COUNTS, fine_diagnostics
 from src.utils.checkpoint import load_matcher
 from src.utils.reproducibility import configure_determinism
 
@@ -39,7 +41,7 @@ HEADERS = {
 }
 
 
-def pair_metrics(points0, points1, confidence, transform, diagnostic=None):
+def pair_metrics(points0, points1, confidence, transform, diagnostic=None, *, detailed=False):
     """Forward reprojection on the reference-to-target homography in the released archive."""
     if len(points0) > 4096:
         top = np.argsort(-confidence, kind="stable")[:4096]
@@ -59,6 +61,16 @@ def pair_metrics(points0, points1, confidence, transform, diagnostic=None):
         bins = np.digitize(confidence, [.25, .50, .75])
         diagnostic["confidence_counts"] = np.bincount(bins, minlength=4).tolist()
         diagnostic["confidence_correct"] = np.bincount(bins[correct], minlength=4).tolist()
+        if detailed:
+            # A sorted bit per prediction is enough to compare common top-K
+            # coverage later, without writing any images or coordinates.
+            by_score = correct[np.argsort(-confidence, kind="stable")]
+            tiles = np.floor(points0[correct] / 32).clip(0, 15).astype(np.int32)
+            diagnostic.update(
+                sorted_inliers_b64=base64.b64encode(np.packbits(by_score)).decode("ascii"),
+                rmse_px=rmse, correct_tiles=int(np.unique(tiles[:, 0] + 16 * tiles[:, 1]).size),
+                low_errors=int(((confidence < .5) & ~correct).sum()),
+                confidence_sum=np.bincount(bins, weights=confidence, minlength=4).tolist())
     return precision, ncm, int(success), rmse
 
 
@@ -140,9 +152,10 @@ def score(checkpoint, archive, truth, diagnostics=None):
         result = pair_metrics(batch["mkpts0_f"].double().cpu().numpy(),
                               batch["mkpts1_f"].double().cpu().numpy(),
                               batch["mconf_f"].float().cpu().numpy(),
-                              transform, diagnostic)
+                              transform, diagnostic, detailed="fine_trace" in batch)
         if diagnostics is not None:
             diagnostic.update(matching_diagnostics(batch, transform, matcher.coarse_matching.thr))
+            diagnostic.update(fine_diagnostics(batch, transform))
             diagnostics.setdefault("per_pair", {})[str(path)] = diagnostic
         groups[subset, group].append(result)
         groups[subset, "ALL"].append(result)
@@ -160,6 +173,11 @@ def score(checkpoint, archive, truth, diagnostics=None):
         counts = np.sum([p["confidence_counts"] for p in pairs], axis=0)
         wins = np.sum([p["confidence_correct"] for p in pairs], axis=0)
         diagnostics["confidence_bin_precision"] = [float(n/d) if d else None for n,d in zip(wins, counts)]
+        if FINE_COUNTS[0] in pairs[0]:
+            for key in (*FINE_COUNTS, "correct_tiles", "low_errors"):
+                diagnostics["mean_" + key] = float(np.mean([p[key] for p in pairs]))
+            sums = np.sum([p["confidence_sum"] for p in pairs], axis=0)
+            diagnostics["mean_ece4"] = float(np.abs(wins - sums).sum() / max(counts.sum(), 1))
     return {group: summarize(rows) for group, rows in groups.items()}
 
 
