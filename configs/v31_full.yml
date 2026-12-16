@@ -56,9 +56,10 @@ arms:
   M10: *base
   M11: *base
   M12: *base
-  D13: {<<: *base, study: {TEACHER_SCALE: 1.0}}
-  D14: {<<: *base, study: {TEACHER_SCALE: 1.0}}
-  D15: {<<: *base, study: {TEACHER_SCALE: 0.01}}
-  D16: {<<: *base, study: {TEACHER_SCALE: 0.02}}
+  # P20 上用前 8 个训练批次估算监督头或粗特征的梯度尺度，系数再乘逐轮强度。
+  D13: {<<: *base, study: {TEACHER_SCALE: 2.0}}
+  D14: {<<: *base, study: {TEACHER_SCALE: 0.065}}
+  D15: {<<: *base, study: {TEACHER_SCALE: 0.0038}}
+  D16: {<<: *base, study: {TEACHER_SCALE: 0.0045}}
 gpu0: [[M01, M07], [M04, M09], [D13, M11], [D15, M10]]
 gpu1: [[M02, M06], [M12, M03], [D14, M08], [D16, M05]]
