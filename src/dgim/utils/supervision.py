@@ -175,17 +175,34 @@ def spvs_fine(data, config):
     # Unfold pads coordinates with (0,0), which is also a real image point.
     # Track validity separately so those artificial positions cannot be GT.
     valid0 = valid_windows('mask0', h0, w0, i_ids)
-    valid1 = valid_windows('mask1', h1, w1, j_ids)
+    if 'local_affine' in data:
+        # M09 samples a subpixel target lattice. Discard taps outside the
+        # active image, including fractional samples straddling padding.
+        grid = data['warped_grid1']
+        x, y = grid.unbind(2)
+        valid1 = (x >= 0) & (x <= w1 - 1) & (y >= 0) & (y <= h1 - 1)
+        if 'mask1' in data:
+            mask = data['mask1']
+            for ix in (x.floor(), x.ceil()):
+                for iy in (y.floor(), y.ceil()):
+                    cx = (ix.long() // stride_f).clamp(0, mask.shape[2] - 1)
+                    cy = (iy.long() // stride_f).clamp(0, mask.shape[1] - 1)
+                    valid1 &= mask[b_ids[:, None], cy, cx]
+    else:
+        valid1 = valid_windows('mask1', h1, w1, j_ids)
 
     grid_pt0_i = rearrange(grid_pt0_i, 'n h w c -> n c h w')
     grid_pt0_i = F.unfold(grid_pt0_i, kernel_size=(W_f, W_f), stride=stride_f, padding=W_f // 2)
     grid_pt0_i = rearrange(grid_pt0_i, 'n (c ww) l -> n l ww c', ww=W_f ** 2)
     grid_pt0_i = grid_pt0_i[b_ids, i_ids]
 
-    grid_pt1_i = rearrange(grid_pt1_i, 'n h w c -> n c h w')
-    grid_pt1_i = F.unfold(grid_pt1_i, kernel_size=(W_f, W_f), stride=stride_f, padding=W_f // 2)
-    grid_pt1_i = rearrange(grid_pt1_i, 'n (c ww) l -> n l ww c', ww=W_f ** 2)
-    grid_pt1_i = grid_pt1_i[b_ids, j_ids]
+    if 'local_affine' in data:
+        grid_pt1_i = data['warped_grid1'] * scale1[b_ids]
+    else:
+        grid_pt1_i = rearrange(grid_pt1_i, 'n h w c -> n c h w')
+        grid_pt1_i = F.unfold(grid_pt1_i, kernel_size=(W_f, W_f), stride=stride_f, padding=W_f // 2)
+        grid_pt1_i = rearrange(grid_pt1_i, 'n (c ww) l -> n l ww c', ww=W_f ** 2)
+        grid_pt1_i = grid_pt1_i[b_ids, j_ids]
 
     # warp kpts bi-directionally and resize them to fine-level resolution
     # (no depth consistency check
@@ -204,6 +221,16 @@ def spvs_fine(data, config):
 
     w_pt0_f = w_pt0_f - mkpts1_c_scaled_to_f[:, None, :]
     w_pt1_f = w_pt1_f - mkpts0_c_scaled_to_f[:, None, :]
+    if 'local_affine' in data:
+        # Map the projected source back to canonical target-window indices.
+        # LocalAffine bounds guarantee det(A) >= 0.6; no dense solve needed.
+        affine = data['local_affine']
+        a, b, tx = affine[:, 0:1].unbind(2)
+        c, d, ty = affine[:, 1:2].unbind(2)
+        x, y = (w_pt0_f - W_f // 2).unbind(2)
+        x, y = x - tx, y - ty
+        inv = torch.stack((d * x - b * y, a * y - c * x), dim=2)
+        w_pt0_f = inv / (a * d - b * c)[..., None] + W_f // 2
 
     # 3. check if mutual nearest neighbor
     w_pt0_f_round = w_pt0_f[:, :, :].round().long()

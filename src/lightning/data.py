@@ -72,6 +72,7 @@ class MultiSceneDataModule(pl.LightningDataModule):
             teacher_cache_dir=self.project_paths.get("teacher_cache_dir"),
             teacher_enabled=False,
             fine_teacher=self.fine_study.get("MODE") in FINE_TEACHERS,
+            fine_mode=self.fine_study.get("MODE", ""),
             paired_seed=self.seed if self.config.DATASET.PAIRED_AUGMENTATION else None,
             exposure_probability=self.config.DATASET.EXPOSURE_PROBABILITY,
         )

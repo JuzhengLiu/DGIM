@@ -37,6 +37,23 @@ def single_view_exposure(data, rng, probability):
     data["exposure_applied"] = apply
 
 
+def structural_view(image, mask, kind, rng):
+    """M12/D16. Work in normalized gray without moving the pixel grid."""
+    if kind == 1:
+        # Quantized appearance with increased local edge contrast.
+        x = image[None]
+        local = F.avg_pool2d(x, 3, stride=1, padding=1, count_include_pad=False)[0]
+        transformed = (image * 7).round() / 7 + 0.8 * (image - local)
+    else:
+        # Unit-mean gamma speckle followed by bounded log compression.
+        noise = torch.from_numpy(rng.gamma(8., 0.125, size=image.shape)).to(image)
+        transformed = torch.log1p(image * noise * 6.) / np.log(7.)
+    transformed = transformed.clamp(0., 1.)
+    if mask is not None:
+        transformed = transformed.masked_fill(~mask, 0.)
+    return transformed
+
+
 class MultiModality(Dataset):
     def __init__(self,
                  root_dir,
@@ -53,7 +70,8 @@ class MultiModality(Dataset):
                  coarse_scale=0.125,
                  paired_seed=None,
                  exposure_probability=0.0,
-                 fine_teacher=False):
+                 fine_teacher=False,
+                 fine_mode=''):
         """
         Read BIT image pairs and apply the selected DGIM training stage.
 
@@ -74,6 +92,7 @@ class MultiModality(Dataset):
             raise ValueError("training_stage must be 'pretrain' or 'finetune'.")
         self.training_stage = training_stage
         self.fine_teacher = fine_teacher and training_stage == 'finetune'
+        self.fine_mode = fine_mode
         self.paired_seed = paired_seed
         self.epoch = 0
         self.exposure_probability = exposure_probability if training_stage == 'pretrain' else 0.0
@@ -150,11 +169,20 @@ class MultiModality(Dataset):
 
         stylizing_option0 = stylizing_option1 = False
         thermal_option0 = thermal_option1 = False
+        changed_side = None
+        kind = 0
         if self.mode == 'train' and self.training_stage == 'finetune':
             stylizing_option0 = random.choice([0, 1]) == 0
             stylizing_option1 = not stylizing_option0
             thermal_option0 = random.choice([0, 1]) == 0
             thermal_option1 = not thermal_option0
+            if self.fine_mode in ('M12', 'D16'):
+                # Replace one view only. A separate stream preserves the
+                # paired style/thermal draws on untouched samples.
+                rng = np.random.default_rng(sample_seed)
+                if rng.random() < 0.2:
+                    kind = int(rng.integers(1, 3))
+                    changed_side = int(rng.integers(2))
 
         # noinspection PyTypeChecker
         image0, mask0, scale0 = self.read_megadepth_gray(
@@ -163,6 +191,15 @@ class MultiModality(Dataset):
         # noinspection PyTypeChecker
         image1, mask1, scale1 = self.read_megadepth_gray(
             item["image1_path"], self.img_resize, self.df, self.img_padding, stylizing_option1, thermal_option1)
+
+        if changed_side is not None:
+            clean, mask, _ = read_clean_gray(item[f'image{changed_side}_path'],
+                                             self.img_resize, self.df, self.img_padding)
+            replacement = structural_view(clean, mask, kind, rng)
+            if changed_side == 0:
+                image0 = replacement
+            else:
+                image1 = replacement
 
         # read and compute relative poses
         # noinspection PyTypeChecker
@@ -181,6 +218,8 @@ class MultiModality(Dataset):
         }
 
         # for DGIM training
+        if self.fine_mode in ('M12', 'D16'):
+            data['changed_view'] = kind
         if mask0 is not None:  # Each view may have its own padded canvas.
             for key, mask in (('mask0', mask0), ('mask1', mask1)):
                 data[key] = F.interpolate(mask[None, None].float(), scale_factor=self.coarse_scale,

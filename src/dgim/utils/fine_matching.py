@@ -22,6 +22,15 @@ class FineMatching(nn.Module):
         self.study = config.get('fine_study', {})
         self.mode = self.study.get('mode', '')
         self.candidate_thr = self.fine_thr
+        if self.mode in ('M01', 'D13', 'M02', 'D14', 'M05'):
+            from .fine_geometry import FineGeometry
+            self.candidate_thr = self.fine_thr * 0.5
+            with torch.random.fork_rng(devices=[]):
+                self.geometry = FineGeometry(self.study)
+        if self.mode in ('M03', 'M08', 'M09', 'M10'):
+            from .fine_refinement import FineRefinement
+            with torch.random.fork_rng(devices=[]):
+                self.refinement = FineRefinement(self.study, dim_f)
         if self.mode == 'L3':
             # Include every peak that the bounded log-odds correction can promote.
             self.quality_limit = self.study['quality_limit']
@@ -109,6 +118,8 @@ class FineMatching(nn.Module):
                                features)
         sim_matrix = torch.einsum("nlc,nsc->nls", feat_f0,
                                   feat_f1) / self.temperature
+        if self.mode == 'M10':
+            sim_matrix = self.refinement.structure(sim_matrix, data)
 
         conf_matrix_fine = F.softmax(sim_matrix, 1) * F.softmax(sim_matrix, 2)
         data.update({'conf_matrix_fine': conf_matrix_fine})
@@ -135,7 +146,11 @@ class FineMatching(nn.Module):
         W_f = self.W_f
 
         # Discrete selection is detached in both variants.
-        b_ids, i_ids, j_ids, mconf = self._select_matches(conf_matrix_fine)
+        if self.mode == 'M03':
+            b_ids, i_ids, j_ids, mconf = self.refinement.select(
+                conf_matrix_fine, feat_f0_unfold, feat_f1_unfold, data, self.candidate_thr)
+        else:
+            b_ids, i_ids, j_ids, mconf = self._select_matches(conf_matrix_fine)
         # 4. update with matches in original image resolution
 
         # indices from coarse matches
@@ -173,6 +188,8 @@ class FineMatching(nn.Module):
         # sub-pixel refinement
         sub_ref = self.subpixel_mlp(torch.cat([feat_f0_unfold[b_ids, i_ids],
                                                feat_f1_unfold[b_ids, j_ids]], dim=-1))
+        if self.mode == 'M08':
+            sub_ref = self.refinement.offset(sub_ref, conf_matrix_fine, b_ids, i_ids, j_ids)
         # Pixel coordinates stay FP32 even when feature extraction uses FP16:
         # adding a subpixel offset to a large half-precision index loses detail.
         sub_ref0, sub_ref1 = torch.chunk(sub_ref.float(), 2, dim=-1)
@@ -182,9 +199,25 @@ class FineMatching(nn.Module):
         # final sub-pixel matches by (coarse-level + fine-level windowed + sub-pixel refinement)
         mkpts0_f_train = (mkpts0_c_scaled_to_f[b_ids] + mkpts0_f_window - (W_f // 2) + sub_ref0) * scale0
         mkpts1_f_train = (mkpts1_c_scaled_to_f[b_ids] + mkpts1_f_window - (W_f // 2) + sub_ref1) * scale1
+        if self.mode == 'M09':
+            mkpts1_f_train = self.refinement.warp_target(
+                mkpts1_c_scaled_to_f[b_ids], b_ids, j_ids, sub_ref1, scale1, data)
+        if self.mode == 'M08' and self.training:
+            self.refinement.offset_loss(mkpts0_f_train, mkpts1_f_train, b_ids, data)
         mkpts0_f = mkpts0_f_train.clone().detach()
         mkpts1_f = mkpts1_f_train.clone().detach()
 
+        if self.mode in ('M01', 'D13', 'M02', 'D14', 'M05'):
+            if self.mode in ('M02', 'D14'):
+                data['study_windows'] = (feat_f0_unfold, feat_f1_unfold)
+            adjusted = self.geometry(conf_matrix_fine, b_ids, i_ids, j_ids, mconf, mkpts0_f, mkpts1_f, data)
+            data.pop('study_windows', None)
+            mconf = adjusted.detach().masked_fill(adjusted.detach() <= self.fine_thr, 0.)
+        if self.mode == 'M06' and self.training:
+            from src.losses.window_precision import precision_loss
+            data['study_aux'] = precision_loss(conf_matrix_fine[b_ids, i_ids, j_ids], b_ids,
+                                               mkpts0_f, mkpts1_f, data, self.fine_thr, self.study)
+            mconf = mconf.masked_fill(mconf <= self.fine_thr, 0.)
         if self.mode == 'L3':
             cues = self._quality_features(conf_matrix_fine, b_ids, i_ids, j_ids, data)
             logits = self.quality_head(cues.to(self.quality_head[0].weight.dtype)).squeeze(1).float()
@@ -219,7 +252,8 @@ class FineMatching(nn.Module):
     @torch.no_grad()
     def _select_matches(self, conf_matrix_fine):
         confidence = conf_matrix_fine.detach()
-        mask = confidence > self.candidate_thr
+        threshold = 0. if self.training and self.mode == 'M06' else self.candidate_thr
+        mask = confidence > threshold
         mask = mask & (confidence == confidence.amax(dim=[1, 2], keepdim=True))
         mask_v, all_j_ids = mask.max(dim=2)
         b_ids, i_ids = torch.where(mask_v)

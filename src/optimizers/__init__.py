@@ -12,6 +12,18 @@ def build_optimizer(model, config):
     name = config.TRAINER.OPTIMIZER.lower()
     lr = config.TRAINER.LR
     parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
+    study = config.DGIM.FINE_STUDY
+    if study.MODE == "M11" and config.TRAINER.STAGE == "finetune":
+        from src.dgim.backbone.coarse_studies import LargeSmallMixer
+        # Keep the normal group first for LR logging. Only kernel generators
+        # are slowed down, not the post-filter BN, static mixers or the FPN.
+        dynamic = {p for m in model.modules() if isinstance(m, LargeSmallMixer)
+                   for p in m.weights.parameters()}
+        parameters = [
+            {"params": [p for p in parameters if p not in dynamic], "lr": lr},
+            {"params": [p for p in parameters if p in dynamic],
+             "lr": lr * study.get("DYNAMIC_LR_SCALE", 0.2)},
+        ]
     if name == "cadamw":
         return CAdamW(parameters, lr=lr, weight_decay=config.TRAINER.CADAMW_DECAY)
     if name == "adam":

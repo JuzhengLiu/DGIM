@@ -1,0 +1,64 @@
+# 只微调 A3 的 LSNet。路径在 paths.yml 的 v30_lsnet_pretrain_dir 中指定。
+# 每卡每批两个进程，四批依次执行。31.5 GB 为观测参考，超出后不停止训练。
+seed: 66
+board_limit_gb: 31.5
+parallel_memory_fraction: 0.45
+full: {finetune: 8}
+trainer:
+  OPTIMIZER: adamw
+  ADAMW_DECAY: 0.1
+  CHECKPOINT_COARSE: true
+  EARLY_STOP_ENABLED: false
+  SAVE_EVERY_N_EPOCHS: 1
+  SAVE_LAST: false
+finetune:
+  LR: 0.000125
+  WARMUP_EPOCHS: 0
+  MILESTONES: [5, 8, 11, 13]
+  MSLR_GAMMA: 0.5
+dataset: {PAIRED_AUGMENTATION: true, PAIRED_WINDOW_SAMPLING: true}
+
+# A1 F11 仅用于评估。成功图对与 SR 等价，只计算一次。
+selection:
+  reference: {pre: 0.8785848192486259, ncm: 2037.2865168539327, successes: 873, rmse_px: 2.4392800957324856}
+  # 每少 100 个正确点、5 个成功图对或每多 0.05 px 各扣 1 分，1 分等于 1 个 Pre 百分点。
+  cost_per_point: {ncm: 100, successes: 5, rmse_px: 0.05}
+
+fine_study:
+  GEO_NEIGHBORS: 10
+  GEO_WEIGHT: 0.05
+  GEO_DISTILL_WEIGHT: 0.02
+  RANK_WEIGHT: 0.05
+  OFFSET_WEIGHT: 0.03
+  DYNAMIC_LR_SCALE: 0.2
+  CONFLICT_WEIGHT: 0.03
+  CONFLICT_MARGIN: 0.5
+  CROSS_TEMPERATURE: 0.07
+  SAMPLES: 128
+  PRECISION_WEIGHT: 0.1
+  COVERAGE_WEIGHT: 0.25
+  COVERAGE_TARGET: 0.95
+  GATE_TEMPERATURE: 0.02
+  TEACHER_MARGIN: 0.05
+  TEACHER_SCHEDULE: [0.5, 1.0, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0]
+
+# teacher: false 关闭旧版预训练教师。仅 D13–16 使用微调缓存。
+arms:
+  M01: &base {backbone: LSNet, batch: 4, no_grad: false, teacher: false, parent_epoch: 20}
+  M02: *base
+  M03: *base
+  M04: *base
+  M05: *base
+  M06: *base
+  M07: *base
+  M08: *base
+  M09: *base
+  M10: *base
+  M11: *base
+  M12: *base
+  D13: {<<: *base, study: {TEACHER_SCALE: 1.0}}
+  D14: {<<: *base, study: {TEACHER_SCALE: 1.0}}
+  D15: {<<: *base, study: {TEACHER_SCALE: 0.01}}
+  D16: {<<: *base, study: {TEACHER_SCALE: 0.02}}
+gpu0: [[M01, M07], [M04, M09], [D13, M11], [D15, M10]]
+gpu1: [[M02, M06], [M12, M03], [D14, M08], [D16, M05]]

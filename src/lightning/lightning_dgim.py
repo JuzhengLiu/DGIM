@@ -10,7 +10,7 @@ import torch
 from torch import nn
 
 from src.dgim import DGIM
-from src.config.fine_study import FINE_TEACHERS, fine_teacher_strength
+from src.config.fine_study import FINE_TEACHERS, P20_STUDIES, fine_teacher_strength
 from src.losses.lsnet_fine import fine_auxiliary
 from src.dgim.utils.supervision import compute_supervision_coarse, compute_supervision_fine
 from src.losses.dgim_loss import DGIMLoss
@@ -90,10 +90,12 @@ class PL_DGIM(pl.LightningModule):
                     f"Cannot initialize {self.dgim_cfg['backbone_type']} with a "
                     f"{source_backbone} matcher checkpoint."
                 )
-        # A3 contains all shared weights. Only the new v30 branch starts
+        # A3 contains all shared weights. Only the experimental branch starts
         # fresh, so strict loading still detects an incomplete parent.
         branch = {"L3": "fine_matching.quality_head.", "L5": "fine_preprocess.fusion_gate."}
         prefix = branch.get(self.fine_mode)
+        if self.fine_mode in P20_STUDIES:
+            prefix = ("fine_matching.geometry.", "fine_matching.refinement.", "fine_preprocess.affine.")
         if prefix and not any(key.startswith(prefix) for key in state):
             state.update({k: v for k, v in self.matcher.state_dict().items() if k.startswith(prefix)})
         try:
@@ -189,6 +191,10 @@ class PL_DGIM(pl.LightningModule):
                 if "FINE_STUDY" not in settings and not self.training_config[section].get("FINE_STUDY", {}).get("MODE"):
                     if "FINE_STUDY" in self.training_config[section]:
                         settings["FINE_STUDY"] = self.training_config[section]["FINE_STUDY"]
+                # Older studies never read the P20-specific settings.
+                if "FINE_STUDY" in settings and self.fine_mode not in P20_STUDIES:
+                    settings["FINE_STUDY"] = {**self.training_config[section].get("FINE_STUDY", {}),
+                                              **settings["FINE_STUDY"]}
             if settings != self.training_config[section]:
                 raise ValueError(f"--resume requires the same {section} configuration as the checkpoint.")
         # Maximum epochs may be extended. Stage, optimization, and distillation
@@ -276,6 +282,9 @@ class PL_DGIM(pl.LightningModule):
             batch.update(guide_mode=self.decision_mode, guide_weight=weight,
                          guide_shuffle=self.config.TEACHER.SHUFFLE, guide_generator=generator,
                          guide_protect_factor=self.config.TEACHER.PROTECT_FACTOR)
+        strength = fine_teacher_strength(self.config.DGIM.FINE_STUDY, self.current_epoch) if self.fine_mode else 0.
+        if self.fine_mode in P20_STUDIES:
+            batch["fine_strength"] = strength
         self._trainval_inference(batch, return_backbone=weight > 0 and self.decision_mode is None)
         matching_loss = batch["loss"]
         feature_loss = matching_loss.new_zeros(())
@@ -284,8 +293,13 @@ class PL_DGIM(pl.LightningModule):
         elif "decision_rank_loss" in batch:
             feature_loss = batch["decision_rank_loss"]
         total_loss = matching_loss + weight * feature_loss
-        if self.fine_mode in ("L2", "L3", *FINE_TEACHERS):
-            strength = fine_teacher_strength(self.config.DGIM.FINE_STUDY, self.current_epoch)
+        if self.fine_mode in P20_STUDIES:
+            feature_loss = strength * self.fine_study["teacher_scale"] * batch.get("study_teacher", feature_loss)
+            aux = batch.get("study_aux", 0.) + feature_loss
+            total_loss = matching_loss + aux
+            batch.setdefault("guide_stats", {}).update(fine_aux=aux.detach(),
+                                                       fine_strength=aux.new_tensor(strength))
+        elif self.fine_mode in ("L2", "L3", *FINE_TEACHERS):
             stats = batch.setdefault("guide_stats", {})
             if self.fine_mode == "L3":
                 aux = self.fine_study["quality_weight"] * batch["quality_loss"]

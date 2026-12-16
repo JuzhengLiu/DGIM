@@ -68,6 +68,9 @@ class DGIM(nn.Module):
         pre-Transformer coarse features and their autograd graph for training.
         """
         # 1. Local Feature CNN
+        study = self.config.get('fine_study', {})
+        if study.get('mode'):
+            data.update(fine_mode=study['mode'], fine_settings=study)
         data.update({
             'bs': data['image0'].size(0),
             'hw0_i': data['image0'].shape[2:], 'hw1_i': data['image1'].shape[2:]

@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from einops.einops import rearrange
+from src.losses.coarse_study import coarse_study, stratified_windows
 from src.losses.decision_guidance import PROTECTION_MODES, RANK_MODES, guide_windows, rank_loss, rescue_loss, set_protection_weights
 
 INF = 1e9
@@ -109,6 +110,8 @@ class CoarseMatching(nn.Module):
 
         # predict coarse matches from conf_matrix
         data.update(**self.get_coarse_match(conf_matrix_0_to_1, conf_matrix_1_to_0, data))
+        if self.training and data.get('fine_mode') in ('M04', 'M12', 'D15', 'D16'):
+            coarse_study(data, feat_c0, feat_c1, self.temperature, self.thr)
         if self.training and data.get('guide_mode') in RANK_MODES:
             data['decision_rank_loss'] = rank_loss(data, feat_c0, feat_c1, self.temperature)
             if data['guide_mode'] == 'decision_rank_rescue':
@@ -163,6 +166,9 @@ class CoarseMatching(nn.Module):
 
         mconf = torch.maximum(conf_matrix_0_to_1[b_ids, i_ids, j_ids],
                               conf_matrix_1_to_0[b_ids, i_ids, j_ids])
+        if data.get('fine_mode') in ('M01', 'D13'):
+            # The graph must not see sampled or injected GT windows.
+            data['full_coarse_ids'] = (b_ids, i_ids, j_ids, mconf)
 
         # 3. Random sampling of training samples for fine-level SwinFTR
         # (optional) pad samples with gt coarse-level matches
@@ -190,7 +196,11 @@ class CoarseMatching(nn.Module):
             if paired_seed is not None:
                 pred_rng = torch.Generator(device=_device).manual_seed(2 * paired_seed)
                 gt_rng = torch.Generator(device=_device).manual_seed(2 * paired_seed + 1)
-            if num_matches_pred > pred_budget:
+            if data.get('fine_mode') == 'M07':
+                pred_indices = stratified_windows(data, b_ids, i_ids, j_ids, mconf, conf_matrix_0_to_1,
+                                                  conf_matrix_1_to_0, self.thr, pred_budget, pred_rng)
+                b_ids, i_ids, j_ids, mconf = (v[pred_indices] for v in (b_ids, i_ids, j_ids, mconf))
+            elif num_matches_pred > pred_budget:
                 pred_indices = torch.randint(num_matches_pred, (pred_budget,), device=_device, generator=pred_rng)
                 b_ids, i_ids, j_ids, mconf = (v[pred_indices] for v in (b_ids, i_ids, j_ids, mconf))
             if num_gt:

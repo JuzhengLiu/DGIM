@@ -31,7 +31,12 @@ FLOW_COUNTS = {
 _published = {}
 FINE_STATS = ("fine_aux", "fine_strength", "hard_peaks", "teacher_boost_fraction",
               "teacher_delta", "triplets", "triplet_active_fraction", "relation_centres",
-              "quality_good", "quality_bad", "quality_changed_fraction")
+              "quality_good", "quality_bad", "quality_changed_fraction",
+              "geo_active", "geo_changed", "geo_pos", "geo_neg", "geo_teacher_fraction",
+              "conflicts", "unilateral_fraction", "teacher_support", "changed_view_fraction",
+              "sample_fraction", "min_sample_count", "soft_precision", "true_retention",
+              "rank_recoverable", "rank_fixed", "rank_worsened", "rank_changed",
+              "near_reachable", "affine_shift", "structure_gain")
 
 
 def _sheet(book, name, headers, widths):
