@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+import math
 
 import torch
 import torch.nn as nn
@@ -18,6 +19,63 @@ class FineMatching(nn.Module):
         self.subpixel_mlp = nn.Sequential(nn.Linear(2 * dim_f, 2 * dim_f, bias=False),
                                           nn.LeakyReLU(inplace=True),
                                           nn.Linear(2 * dim_f, 4, bias=False))
+        self.study = config.get('fine_study', {})
+        self.mode = self.study.get('mode', '')
+        self.candidate_thr = self.fine_thr
+        if self.mode == 'L3':
+            # Include every peak that the bounded log-odds correction can promote.
+            self.quality_limit = self.study['quality_limit']
+            self.candidate_thr *= math.exp(-self.quality_limit)
+            with torch.random.fork_rng(devices=[]):
+                self.quality_head = nn.Sequential(
+                    nn.Linear(8, 32), nn.ReLU(), nn.Linear(32, 16), nn.ReLU(), nn.Linear(16, 1))
+            nn.init.zeros_(self.quality_head[-1].weight)
+            nn.init.zeros_(self.quality_head[-1].bias)
+
+    def _calibrate_norm(self, features):
+        """L4. Shrink descriptor norms toward the non-padding median in each window."""
+        with torch.no_grad():
+            norms = torch.linalg.vector_norm(features, dim=-1, dtype=torch.float32)
+            valid = norms > 0
+            middle = (valid.sum(1, keepdim=True) - 1).clamp_min(0) // 2
+            median = norms.masked_fill(~valid, torch.inf).sort(dim=1).values.gather(1, middle)
+            factor = 1. + self.study['norm_alpha'] * (median / norms.clamp_min(1e-8) - 1.)
+            factor = factor.clamp(self.study['norm_min'], self.study['norm_max'])
+        return features * factor.masked_fill(~valid, 1.).to(features.dtype).unsqueeze(-1)
+
+    @torch.no_grad()
+    def _quality_features(self, confidence, b, i, j, data):
+        """L3. All eight cues are available at inference, including both coarse directions."""
+        c = confidence[b].float()
+        rows = torch.arange(len(b), device=b.device)
+        peak, runner = c.flatten(1).topk(2, dim=1).values.unbind(1)
+        row_gap = peak - c[rows, i, :].topk(2, dim=1).values[:, 1]
+        col_gap = peak - c[rows, :, j].topk(2, dim=1).values[:, 1]
+        probs = c / c.sum((1, 2), keepdim=True)
+        entropy = -(probs * probs.clamp_min(1e-12).log()).sum((1, 2)) / math.log(c.shape[1] ** 2)
+        ids = tuple(data[key][b] for key in ('b_ids', 'i_ids', 'j_ids'))
+        fwd, rev = data['conf_matrix_0_to_1'][ids], data['conf_matrix_1_to_0'][ids]
+        return torch.stack([peak, runner, peak - runner, row_gap, col_gap, entropy,
+                            torch.maximum(fwd, rev), torch.minimum(fwd, rev)], dim=1)
+
+    @staticmethod
+    def _quality_loss(logits, src, dst, b, pair, changed, data):
+        # The geometry provides labels only. Exclude injected GT windows, which
+        # are unavailable during inference, and supervise both sides of the cutoff.
+        with torch.no_grad(), torch.autocast(device_type=src.device.type, enabled=False):
+            src_h = torch.cat([src.float(), torch.ones_like(src[:, :1]).float()], dim=1)
+            projected = (data['T_0to1'][pair].float() @ src_h.unsqueeze(-1)).squeeze(-1)
+            z = projected[:, 2]
+            residual = (projected[:, :2] - dst.float() * z[:, None]).norm(dim=1)
+            valid = ~data['gt_mask'][b] & (z.abs() > 1e-10)
+            good = residual <= 5. * z.abs()
+            pos, neg = valid & good, valid & ~good
+            data.setdefault('guide_stats', {}).update(
+                quality_good=pos.sum().float(), quality_bad=neg.sum().float(),
+                quality_changed_fraction=(valid & changed).sum().float() / valid.sum().clamp_min(1))
+        # Class balancing prevents a positive bias from the large inlier majority.
+        loss = F.binary_cross_entropy_with_logits(logits, good.float(), reduction='none')
+        return 0.5 * sum((loss * mask).sum() / mask.sum().clamp_min(1) for mask in (pos, neg))
 
     def forward(self, feat_f0_unfold, feat_f1_unfold, data):
         """
@@ -42,9 +100,13 @@ class FineMatching(nn.Module):
             })
             return
 
-        # normalize
+        # Only the similarity branch is amplitude-calibrated. The subpixel
+        # regressor always receives the original FPN descriptors.
+        features = (feat_f0_unfold, feat_f1_unfold)
+        if self.mode == 'L4':
+            features = tuple(self._calibrate_norm(f) for f in features)
         feat_f0, feat_f1 = map(lambda feat: feat / feat.shape[-1] ** .5,
-                               [feat_f0_unfold, feat_f1_unfold])
+                               features)
         sim_matrix = torch.einsum("nlc,nsc->nls", feat_f0,
                                   feat_f1) / self.temperature
 
@@ -74,9 +136,6 @@ class FineMatching(nn.Module):
 
         # Discrete selection is detached in both variants.
         b_ids, i_ids, j_ids, mconf = self._select_matches(conf_matrix_fine)
-        if data.get('count_fine_windows'):
-            data['retained_windows'] = b_ids[mconf != 0].unique().numel()
-
         # 4. update with matches in original image resolution
 
         # indices from coarse matches
@@ -126,6 +185,25 @@ class FineMatching(nn.Module):
         mkpts0_f = mkpts0_f_train.clone().detach()
         mkpts1_f = mkpts1_f_train.clone().detach()
 
+        if self.mode == 'L3':
+            cues = self._quality_features(conf_matrix_fine, b_ids, i_ids, j_ids, data)
+            logits = self.quality_head(cues.to(self.quality_head[0].weight.dtype)).squeeze(1).float()
+            # Equivalent to sigmoid(logit(p) + delta), exactly p for the zero head.
+            multiplier = (self.quality_limit * logits.detach().tanh()).exp()
+            p = mconf.float()
+            mconf = p * multiplier / (1. + p * (multiplier - 1.))
+            mconf = mconf.masked_fill(mconf <= self.fine_thr, 0.)
+            if self.training:
+                changed = (p > self.fine_thr) != (mconf > 0)
+                data['quality_loss'] = self._quality_loss(
+                    logits, mkpts0_f, mkpts1_f, b_ids, updated_b_ids, changed, data)
+        if self.training and self.mode in ('L2', 'L6'):
+            # Selection is discrete but the auxiliary loss needs differentiable peaks.
+            data['fine_window_ids'] = b_ids
+            data['fine_peak_scores'] = conf_matrix_fine[b_ids, i_ids, j_ids]
+        if data.get('count_fine_windows'):
+            data['retained_windows'] = b_ids[mconf != 0].unique().numel()
+
         # These matches are the current prediction (for visualization)
         fine_matches = {
             'm_bids': b_ids_c[b_ids[mconf != 0]],
@@ -141,7 +219,7 @@ class FineMatching(nn.Module):
     @torch.no_grad()
     def _select_matches(self, conf_matrix_fine):
         confidence = conf_matrix_fine.detach()
-        mask = confidence > self.fine_thr
+        mask = confidence > self.candidate_thr
         mask = mask & (confidence == confidence.amax(dim=[1, 2], keepdim=True))
         mask_v, all_j_ids = mask.max(dim=2)
         b_ids, i_ids = torch.where(mask_v)

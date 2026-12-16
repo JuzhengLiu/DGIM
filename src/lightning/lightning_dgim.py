@@ -10,6 +10,8 @@ import torch
 from torch import nn
 
 from src.dgim import DGIM
+from src.config.fine_study import FINE_TEACHERS, fine_teacher_strength
+from src.losses.lsnet_fine import fine_auxiliary
 from src.dgim.utils.supervision import compute_supervision_coarse, compute_supervision_fine
 from src.losses.dgim_loss import DGIMLoss
 from src.losses.decision_guidance import DECISION_MODES, prepare_positive_guidance
@@ -37,6 +39,8 @@ class PL_DGIM(pl.LightningModule):
         self.training_config = config_to_dict(config)
         lower_config = config_to_dict(config, lowercase=True)
         self.dgim_cfg = lower_config["dgim"]
+        self.fine_study = self.dgim_cfg.get("fine_study", {})
+        self.fine_mode = self.fine_study.get("mode", "")
         self.profiler = profiler or PassThroughProfiler()
         self.matcher = DGIM(config=self.dgim_cfg)
         self.matcher.dgim_coarse.checkpoint_layers = config.TRAINER.CHECKPOINT_COARSE
@@ -86,6 +90,12 @@ class PL_DGIM(pl.LightningModule):
                     f"Cannot initialize {self.dgim_cfg['backbone_type']} with a "
                     f"{source_backbone} matcher checkpoint."
                 )
+        # A3 contains all shared weights. Only the new v30 branch starts
+        # fresh, so strict loading still detects an incomplete parent.
+        branch = {"L3": "fine_matching.quality_head.", "L5": "fine_preprocess.fusion_gate."}
+        prefix = branch.get(self.fine_mode)
+        if prefix and not any(key.startswith(prefix) for key in state):
+            state.update({k: v for k, v in self.matcher.state_dict().items() if k.startswith(prefix)})
         try:
             self.matcher.load_state_dict(state, strict=True)
         except RuntimeError as error:
@@ -176,6 +186,9 @@ class PL_DGIM(pl.LightningModule):
                 settings = {"SHARED_HEAD_SEED": -1, **settings}
                 # Checkpoints predating the ablation trained the subpixel MLP.
                 settings["FINE"] = {"NO_GRAD_MATCH": False, **settings.get("FINE", {})}
+                if "FINE_STUDY" not in settings and not self.training_config[section].get("FINE_STUDY", {}).get("MODE"):
+                    if "FINE_STUDY" in self.training_config[section]:
+                        settings["FINE_STUDY"] = self.training_config[section]["FINE_STUDY"]
             if settings != self.training_config[section]:
                 raise ValueError(f"--resume requires the same {section} configuration as the checkpoint.")
         # Maximum epochs may be extended. Stage, optimization, and distillation
@@ -271,6 +284,21 @@ class PL_DGIM(pl.LightningModule):
         elif "decision_rank_loss" in batch:
             feature_loss = batch["decision_rank_loss"]
         total_loss = matching_loss + weight * feature_loss
+        if self.fine_mode in ("L2", "L3", *FINE_TEACHERS):
+            strength = fine_teacher_strength(self.config.DGIM.FINE_STUDY, self.current_epoch)
+            stats = batch.setdefault("guide_stats", {})
+            if self.fine_mode == "L3":
+                aux = self.fine_study["quality_weight"] * batch["quality_loss"]
+            else:
+                aux, extra = fine_auxiliary(batch, self.fine_study, strength)
+                stats.update(extra)
+            total_loss = matching_loss + aux
+            stats["fine_aux"] = aux.detach()
+            stats["fine_strength"] = aux.new_tensor(strength)
+            # Keep the original matching terms, auxiliary contribution, and
+            # teacher's contribution distinguishable for the L2/L6 comparison.
+            if self.fine_mode in FINE_TEACHERS:
+                feature_loss = stats.get("teacher_delta", aux.detach())
         if "decision_rescue_loss" in batch:
             rescue = batch["decision_rescue_loss"]
             coefficient = self.config.TEACHER.RESCUE_WEIGHT * weight / self.config.TEACHER.WEIGHT
@@ -291,7 +319,8 @@ class PL_DGIM(pl.LightningModule):
             {f"train/{name}": value.detach() for name, value in metrics.items()},
             on_step=True, on_epoch=False, batch_size=batch_size, sync_dist=False,
         )
-        self.log("train/teacher_weight", weight, on_step=True, on_epoch=False,
+        logged_weight = strength if self.fine_mode in FINE_TEACHERS else weight
+        self.log("train/teacher_weight", logged_weight, on_step=True, on_epoch=False,
                  batch_size=batch_size)
         if batch.get("guide_stats"):
             self.log_dict({f"guide/{key}": value.detach() for key, value in batch["guide_stats"].items()},

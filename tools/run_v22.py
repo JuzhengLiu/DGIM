@@ -72,7 +72,7 @@ def freeze_training_paths(path, paths):
     # Preserve old snapshots verbatim, and still compare every path they recorded.
     if path.exists():
         recorded = read_yaml(path)['paths']
-        unrecorded = {'vith_source_dir', 'vith_checkpoint'} - recorded.keys()
+        unrecorded = {'vith_source_dir', 'vith_checkpoint', 'v30_lsnet_pretrain_dir'} - recorded.keys()
         paths = {key: value for key, value in paths.items() if key not in unrecorded}
     freeze(path, {'paths': paths})
 

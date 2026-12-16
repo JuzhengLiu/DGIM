@@ -11,7 +11,7 @@ from contextlib import contextmanager
 
 from src.config.paths import load_paths, resolve_path
 from src.datasets.preprocessing import enumerate_training_pairs, prepare_gray_image, read_clean_gray
-from src.teacher.cache import TeacherCache
+from src.teacher.cache import TeacherCache, MODEL_NAME
 
 
 @contextmanager
@@ -52,7 +52,8 @@ class MultiModality(Dataset):
                  teacher_enabled=False,
                  coarse_scale=0.125,
                  paired_seed=None,
-                 exposure_probability=0.0):
+                 exposure_probability=0.0,
+                 fine_teacher=False):
         """
         Read BIT image pairs and apply the selected DGIM training stage.
 
@@ -72,6 +73,7 @@ class MultiModality(Dataset):
         if training_stage not in {'pretrain', 'finetune'}:
             raise ValueError("training_stage must be 'pretrain' or 'finetune'.")
         self.training_stage = training_stage
+        self.fine_teacher = fine_teacher and training_stage == 'finetune'
         self.paired_seed = paired_seed
         self.epoch = 0
         self.exposure_probability = exposure_probability if training_stage == 'pretrain' else 0.0
@@ -116,13 +118,15 @@ class MultiModality(Dataset):
     @teacher_enabled.setter
     def teacher_enabled(self, enabled):
         if enabled:
-            if self.training_stage != 'pretrain' or self.mode != 'train':
-                raise ValueError('Clean teacher targets are only used during pretraining.')
+            if self.mode != 'train' or (self.training_stage != 'pretrain' and not self.fine_teacher):
+                raise ValueError('Only pretraining and fine teacher studies use clean teacher targets.')
             if self.teacher_cache_dir is None:
                 raise ValueError('teacher_cache_dir is required when teacher supervision is enabled.')
             if self.teacher_cache is None:
                 self.teacher_cache = TeacherCache(
                     self.teacher_cache_dir, self.root_dir, self.img_resize, self.df, self.img_padding)
+                if self.fine_teacher and self.teacher_cache.manifest['model'] != MODEL_NAME:
+                    raise ValueError('Fine matching requires the ConvNeXt-Large stride-8 cache.')
         self._teacher_enabled = bool(enabled)
 
     def set_teacher_enabled(self, enabled):
@@ -184,7 +188,14 @@ class MultiModality(Dataset):
 
         if self.teacher_enabled:
             for suffix, image, image_mask in (('0', image0, mask0), ('1', image1, mask1)):
-                feature, valid = self.teacher_cache.load(item[f'image{suffix}_path'], image, image_mask)
+                path = item[f'image{suffix}_path']
+                # The cached digest belongs to the clean view. Style and
+                # pseudo-thermal augmentation preserve the student's grid.
+                if self.fine_teacher:
+                    clean, clean_mask, _ = read_clean_gray(path, self.img_resize, self.df, self.img_padding)
+                    feature, valid = self.teacher_cache.load(path, clean, clean_mask)
+                else:
+                    feature, valid = self.teacher_cache.load(path, image, image_mask)
                 data[f'teacher_feature{suffix}'] = feature
                 data[f'teacher_mask{suffix}'] = valid
 

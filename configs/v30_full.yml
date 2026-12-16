@@ -1,0 +1,50 @@
+# 只微调 A3 的 LSNet。路径在 paths.yml 的 v30_lsnet_pretrain_dir 中指定。
+# 同一组并行，两组串行。31.5 GB 为观测参考，超出后不停止训练。
+seed: 66
+board_limit_gb: 31.5
+parallel_memory_fraction: 0.45
+full: {finetune: 8}
+trainer:
+  OPTIMIZER: adamw
+  ADAMW_DECAY: 0.1
+  CHECKPOINT_COARSE: true
+  EARLY_STOP_ENABLED: false
+  SAVE_EVERY_N_EPOCHS: 1
+  SAVE_LAST: false
+finetune:
+  LR: 0.000125
+  WARMUP_EPOCHS: 0
+  MILESTONES: [5, 8, 11, 13]
+  MSLR_GAMMA: 0.5
+dataset: {PAIRED_AUGMENTATION: true, PAIRED_WINDOW_SAMPLING: true}
+
+# MODE 由组名指定。L6–L8 通过 FINE_STUDY 读取教师缓存，原预训练教师关闭。
+fine_study:
+  HARD_WEIGHT: 0.02
+  HARD_K: 64
+  HARD_ERROR: 7.0
+  QUALITY_WEIGHT: 0.05
+  QUALITY_LIMIT: 0.5
+  NORM_ALPHA: 0.25
+  NORM_MIN: 0.8
+  NORM_MAX: 1.2
+  FUSION_LIMIT: 0.15
+  TEACHER_MARGIN: 0.05
+  TEACHER_BOOST: 0.5
+  TEACHER_SCHEDULE: [0.5, 1.0, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0]
+  TRIPLET_WEIGHT: 0.03
+  TRIPLET_MARGIN: 0.15
+  SAMPLES: 128
+  RELATION_WEIGHT: 0.02
+  RELATION_TEMPERATURE: 0.2
+arms:
+  L1: {backbone: LSNet, batch: 4, no_grad: false, teacher: false, parent_epoch: 20}  # 原版
+  L2: {backbone: LSNet, batch: 4, no_grad: false, teacher: false, parent_epoch: 25}  # 几何错峰
+  L3: {backbone: LSNet, batch: 4, no_grad: false, teacher: false, parent_epoch: 25}  # 可靠性预测
+  L4: {backbone: LSNet, batch: 4, no_grad: false, teacher: false, parent_epoch: 25}  # 幅值校准
+  L5: {backbone: LSNet, batch: 4, no_grad: false, teacher: false, parent_epoch: 25}  # 深浅层融合
+  L6: {backbone: LSNet, batch: 4, no_grad: false, teacher: false, parent_epoch: 25}  # 教师加权错峰
+  L7: {backbone: LSNet, batch: 4, no_grad: false, teacher: false, parent_epoch: 25}  # 三元组蒸馏
+  L8: {backbone: LSNet, batch: 4, no_grad: false, teacher: false, parent_epoch: 25}  # 邻域关系蒸馏
+gpu0: [[L2, L4], [L6, L5]]
+gpu1: [[L1, L8], [L3, L7]]

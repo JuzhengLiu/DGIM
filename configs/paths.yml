@@ -14,6 +14,8 @@ paths:
   v21_experiments_config: 'configs/v21_experiments.yml'
   v22_experiments_config: 'configs/v22_full.yml'
   repvit_control_config: 'configs/repvit_control.yml'
+  # v30 微调只读取 v29 A3 的 P20 和 P25，按本机存放位置覆盖此目录即可。
+  v30_lsnet_pretrain_dir: '../DGIM_outputs/checkpoints/v29/1d53f1345bbb/lsnet_b4/pretrain/gpu1'
   train_pairs_manifest: null  # 三分之一子集实验自动生成；常规训练使用全部图对
   ablation_test_zip: '../test_datasets/DGIM_test_datasets.zip'
   finetune_epoch9_checkpoint: 'outputs/checkpoints/repvit_dino/pretrain/run_25_30_20261201_220543_mn2jw3/epoch=009-step=0021681.ckpt'

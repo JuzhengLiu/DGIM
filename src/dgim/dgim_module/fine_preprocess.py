@@ -40,11 +40,33 @@ class FinePreprocess(nn.Module):
         )
 
         self._reset_parameters()
+        study = config.get('fine_study', {})
+        self.mode = study.get('mode', '')
+        if self.mode == 'L5':
+            self.fusion_limit = study['fusion_limit']
+            # Keep initialization of the following subpixel MLP unchanged.
+            with torch.random.fork_rng(devices=[]):
+                self.fusion_gate = nn.Conv2d(3, 1, 1)
+            nn.init.zeros_(self.fusion_gate.weight)
+            nn.init.zeros_(self.fusion_gate.bias)
 
     def _reset_parameters(self):
         for p in self.parameters():
             if p.dim() > 1:
                 nn.init.kaiming_normal_(p, mode="fan_out", nonlinearity="relu")
+
+    @staticmethod
+    @torch.no_grad()
+    def _fusion_statistics(shallow, deep):
+        # Compute RMS over channels and a 3x3 neighborhood, pooling only
+        # one channel per branch at 1/2 resolution.
+        def response(x):
+            norm = torch.linalg.vector_norm(x, dim=1, keepdim=True, dtype=torch.float32)
+            power = norm.square() / x.size(1)
+            return F.avg_pool2d(power, 3, 1, 1, count_include_pad=False).sqrt()
+
+        s, d = response(shallow), response(deep)
+        return torch.cat([s.log1p(), d.log1p(), (d - s) / (d + s + 1e-6)], dim=1)
 
     def inter_fpn(self, feat_c, x2, x1, stride):
         feat_c = self.layer3_outconv(feat_c)
@@ -55,6 +77,10 @@ class FinePreprocess(nn.Module):
         x2 = F.interpolate(x2, scale_factor=2., mode='bilinear', align_corners=False)
 
         x1 = self.layer1_outconv(x1)
+        if self.mode == 'L5':
+            cues = self._fusion_statistics(x1, x2)
+            gate = self.fusion_gate(cues.to(self.fusion_gate.weight.dtype))
+            x2 = x2 * (1. + self.fusion_limit * gate.tanh())
         x1 = self.layer1_outconv2(x1+x2)
         # x1 = F.interpolate(x1, scale_factor=2., mode='bilinear', align_corners=False)
         return x1
@@ -80,17 +106,6 @@ class FinePreprocess(nn.Module):
             x1 = self.inter_fpn(feat_c, x2, x1, stride)
             feat_f0, feat_f1 = torch.chunk(x1, 2, dim=0)
 
-            # 2. unfold(crop) all local windows
-            feat_f0 = F.unfold(feat_f0, kernel_size=(W, W), stride=stride, padding=W//2)
-            feat_f0 = rearrange(feat_f0, 'n (c ww) l -> n l ww c', ww=W**2)
-            feat_f1 = F.unfold(feat_f1, kernel_size=(W, W), stride=stride, padding=W//2)
-            feat_f1 = rearrange(feat_f1, 'n (c ww) l -> n l ww c', ww=W**2)
-
-            # 3. select only the predicted matches
-            feat_f0 = feat_f0[data['b_ids'], data['i_ids']]  # [n, ww, cf]
-            feat_f1 = feat_f1[data['b_ids'], data['j_ids']]
-
-            return feat_f0, feat_f1
         else:  # handle different input shapes
             feat_c0, feat_c1 = rearrange(feat_c0, 'b (h w) c -> b c h w', h=data['hw0_c'][0]), rearrange(feat_c1, 'b (h w) c -> b c h w', h=data['hw1_c'][0])  # 1/8 feat
             x2_0, x2_1 = data['feats_x2_0'], data['feats_x2_1']  # 1/4 feat
@@ -100,14 +115,17 @@ class FinePreprocess(nn.Module):
             # 1. fine feature extraction
             feat_f0, feat_f1 = self.inter_fpn(feat_c0, x2_0, x1_0, stride), self.inter_fpn(feat_c1, x2_1, x1_1, stride)
 
-            # 2. unfold(crop) all local windows
-            feat_f0 = F.unfold(feat_f0, kernel_size=(W, W), stride=stride, padding=W//2)
-            feat_f0 = rearrange(feat_f0, 'n (c ww) l -> n l ww c', ww=W**2)
-            feat_f1 = F.unfold(feat_f1, kernel_size=(W, W), stride=stride, padding=W//2)
-            feat_f1 = rearrange(feat_f1, 'n (c ww) l -> n l ww c', ww=W**2)
+        if self.training and self.mode in ('L7', 'L8'):
+            data.update(fine_map0=feat_f0, fine_map1=feat_f1)
 
-            # 3. select only the predicted matches
-            feat_f0 = feat_f0[data['b_ids'], data['i_ids']]  # [n, ww, cf]
-            feat_f1 = feat_f1[data['b_ids'], data['j_ids']]
+        # 2. unfold(crop) all local windows
+        feat_f0 = F.unfold(feat_f0, kernel_size=(W, W), stride=stride, padding=W//2)
+        feat_f0 = rearrange(feat_f0, 'n (c ww) l -> n l ww c', ww=W**2)
+        feat_f1 = F.unfold(feat_f1, kernel_size=(W, W), stride=stride, padding=W//2)
+        feat_f1 = rearrange(feat_f1, 'n (c ww) l -> n l ww c', ww=W**2)
 
-            return feat_f0, feat_f1
+        # 3. select only the predicted matches
+        feat_f0 = feat_f0[data['b_ids'], data['i_ids']]  # [n, ww, cf]
+        feat_f1 = feat_f1[data['b_ids'], data['j_ids']]
+
+        return feat_f0, feat_f1

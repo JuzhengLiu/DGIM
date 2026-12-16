@@ -9,6 +9,7 @@ from filelock import FileLock
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
+from src.config.fine_study import FINE_TEACHERS, fine_teacher_strength
 
 
 IDENTITY = ("实验", "阶段", "轮次")
@@ -28,6 +29,9 @@ FLOW_COUNTS = {
     "correct_5px": "平均最终正确点数 (≤5 px)",
 }
 _published = {}
+FINE_STATS = ("fine_aux", "fine_strength", "hard_peaks", "teacher_boost_fraction",
+              "teacher_delta", "triplets", "triplet_active_fraction", "relation_centres",
+              "quality_good", "quality_bad", "quality_changed_fraction")
 
 
 def _sheet(book, name, headers, widths):
@@ -76,7 +80,8 @@ def _rows(record):
                *(loss.get("guide/"+key) for key in GUIDANCE_STATS),
                *(loss.get(key) for key in ("loss_c", "loss_f", "loss_sub")),
                *(loss.get("guide/"+key) for key in INTERVENTION_STATS),
-               *(diagnostic.get("mean_"+key) for key in FLOW_COUNTS))
+               *(diagnostic.get("mean_"+key) for key in FLOW_COUNTS),
+               *(loss.get("guide/"+key) for key in FINE_STATS))
     details = []
     for label, values in sorted(record["groups"].items()):
         if label != "ALL/ALL":
@@ -84,9 +89,14 @@ def _rows(record):
             details.append((*prefix, subset, group, *values))
     teacher = record["teacher"]
     enabled = stage == "pretrain" and teacher["ENABLED"]
+    study = record.get("fine_study", {})
+    mode = study.get("MODE", "")
+    strength = fine_teacher_strength(study, epoch - 1)
+    name = teacher.get("MODE", "pointwise_cosine") if enabled else "关闭"
+    if mode in FINE_TEACHERS and strength:
+        name = "DINOv3 ConvNeXt-L " + mode
     config = (*prefix, record["run"], record["batch"], record["optimizer"],
-              teacher.get("MODE", "pointwise_cosine") if enabled else "关闭",
-              teacher["WEIGHT"] if enabled else 0,
+              name, teacher["WEIGHT"] if enabled else None if mode in FINE_TEACHERS else 0,
               teacher.get("RAMP_EPOCHS") if enabled else None,
               teacher.get("STOP_EPOCH") if enabled else None,
               record.get("parent"), record["checkpoint"], record.get("checkpoint_sha256"),
@@ -96,7 +106,7 @@ def _rows(record):
               teacher.get("PROTECT_FACTOR") if enabled and teacher.get("MODE") in
               ("decision_rank_protect", "decision_rank_sham") else None,
               teacher.get("RESCUE_WEIGHT") if enabled and teacher.get("MODE") == "decision_rank_rescue" else None,
-              record.get("no_grad_match"))
+              record.get("no_grad_match"), mode or None, strength if mode else None)
     return (record["arm"], stage != "pretrain", epoch), summary, details, config
 
 
@@ -127,7 +137,8 @@ def publish_epoch_workbook(root, required=None):
                    "平均输出点数", "Pre ≤1px", "Pre ≤3px", "粗匹配召回", "置信度 [0,.25) Pre",
                    "置信度 [.25,.5) Pre", "置信度 [.5,.75) Pre", "置信度 [.75,1] Pre")
         extra = (*quality, *("guide/"+key for key in GUIDANCE_STATS), "粗匹配损失", "细匹配损失", "亚像素损失",
-                 *("guide/"+key for key in INTERVENTION_STATS), *FLOW_COUNTS.values())
+                 *("guide/"+key for key in INTERVENTION_STATS), *FLOW_COUNTS.values(),
+                 *("guide/"+key for key in FINE_STATS))
         all_rows = _sheet(book, "逐轮结果", (*IDENTITY, *METRICS, "推理峰值显存 (GB)", *extra),
                           (30, 12, 10, 14, 13, 15, 14, 13, 14, 22, *([24]*len(extra))))
         groups = _sheet(book, "分组评测", (*IDENTITY, "数据集", "场景或模态", *METRICS),
@@ -136,9 +147,10 @@ def publish_epoch_workbook(root, required=None):
                          "教师权重上限", "Ramp 轮数", "Stop (0-based)", "初始化权重", "被测权重",
                          "权重 SHA-256", "测试集 SHA-256", "推理 GPU", "骨干", "打乱教师",
                          "Start (0-based)", "训练种子", "同样本同轮配对增强", "单侧曝光扰动概率",
-                         "保护图对排序系数", "补救项峰值权重", "get_fine_match 禁用梯度"),
+                         "保护图对排序系数", "补救项峰值权重", "get_fine_match 禁用梯度",
+                         "细匹配实验", "细匹配教师强度"),
                          (30, 12, 10, 42, 10, 14, 25, 16, 14, 18, 55, 55, 68, 68, 48, 20, 14, 18,
-                          14, 24, 22, 20, 20, 30))
+                          14, 24, 22, 20, 20, 30, 16, 22))
         for _, summary, details, config in records:
             all_rows.append(summary)
             for detail in details:

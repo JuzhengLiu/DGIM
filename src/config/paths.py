@@ -21,7 +21,7 @@ PATH_KEYS = frozenset({
     "data_config", "model_config", "pretrain_config", "finetune_config",
     "parallel_train_config", "repvgg_ablation_config", "ablation_test_zip", "finetune_epoch9_checkpoint",
     "teacher_sweep_config", "paired_experiments_config", "v21_experiments_config", "v22_experiments_config",
-    "repvit_control_config", "train_pairs_manifest",
+    "repvit_control_config", "train_pairs_manifest", "v30_lsnet_pretrain_dir",
     "train_data_root", "train_pose_root", "train_npz_root",
     "train_list_path", "train_intrinsic_path",
     "val_data_root", "val_pose_root", "val_npz_root",

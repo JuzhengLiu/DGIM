@@ -8,6 +8,7 @@ from torch.utils.data import DataLoader
 import yaml
 
 from src.config.paths import load_paths
+from src.config.fine_study import FINE_TEACHERS, fine_teacher_strength
 from src.datasets.multi_modality import MultiModality
 
 
@@ -35,6 +36,7 @@ class MultiSceneDataModule(pl.LightningDataModule):
         if self.project_paths is None:
             self.project_paths = load_paths(getattr(args, "paths_config", None))
         self.stage = config.TRAINER.STAGE
+        self.fine_study = config.DGIM.FINE_STUDY if self.stage == "finetune" else {}
         self.batch_size = args.batch_size
         self.num_workers = args.num_workers
         self.pin_memory = getattr(args, "pin_memory", True)
@@ -69,6 +71,7 @@ class MultiSceneDataModule(pl.LightningDataModule):
             training_stage=self.stage,
             teacher_cache_dir=self.project_paths.get("teacher_cache_dir"),
             teacher_enabled=False,
+            fine_teacher=self.fine_study.get("MODE") in FINE_TEACHERS,
             paired_seed=self.seed if self.config.DATASET.PAIRED_AUGMENTATION else None,
             exposure_probability=self.config.DATASET.EXPOSURE_PROBABILITY,
         )
@@ -89,7 +92,8 @@ class MultiSceneDataModule(pl.LightningDataModule):
             getattr(self.trainer.lightning_module, "resume_data_epoch", 0),
         )
         self.train_dataset.set_teacher_enabled(
-            self.teacher_enabled and self.teacher_start_epoch <= epoch < self.teacher_stop_epoch
+            (self.teacher_enabled and self.teacher_start_epoch <= epoch < self.teacher_stop_epoch)
+            or fine_teacher_strength(self.fine_study, epoch) > 0
         )
         self.train_dataset.epoch = epoch
         return epoch_loader(self.train_dataset, self.batch_size, self.num_workers,
