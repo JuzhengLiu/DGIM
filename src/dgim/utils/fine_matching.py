@@ -5,7 +5,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.config.fine_study import P20_STUDIES
+from src.config.fine_study import LOCAL_GEOMETRY, P20_STUDIES
 
 
 class FineMatching(nn.Module):
@@ -24,11 +24,11 @@ class FineMatching(nn.Module):
         self.study = config.get('fine_study', {})
         self.mode = self.study.get('mode', '')
         self.candidate_thr = self.fine_thr
-        if self.mode in ('M01', 'D13', 'M02', 'D14', 'M05'):
+        if self.mode in (*LOCAL_GEOMETRY, 'M02', 'D14', 'M05'):
             from .fine_geometry import FineGeometry
             self.candidate_thr = self.fine_thr * 0.5
             with torch.random.fork_rng(devices=[]):
-                self.geometry = FineGeometry(self.study)
+                self.geometry = FineGeometry({**self.study, 'threshold': self.fine_thr})
         if self.mode in ('M03', 'M08', 'M09', 'M10'):
             from .fine_refinement import FineRefinement
             with torch.random.fork_rng(devices=[]):
@@ -212,8 +212,8 @@ class FineMatching(nn.Module):
         mkpts0_f = mkpts0_f_train.clone().detach()
         mkpts1_f = mkpts1_f_train.clone().detach()
 
-        if self.mode in ('M01', 'D13', 'M02', 'D14', 'M05'):
-            if self.mode in ('M02', 'D14'):
+        if self.mode in (*LOCAL_GEOMETRY, 'M02', 'D14', 'M05'):
+            if self.mode in ('M02', 'D14', 'N04', 'N05'):
                 data['study_windows'] = (feat_f0_unfold, feat_f1_unfold)
             adjusted = self.geometry(conf_matrix_fine, b_ids, i_ids, j_ids, mconf, mkpts0_f, mkpts1_f, data)
             data.pop('study_windows', None)

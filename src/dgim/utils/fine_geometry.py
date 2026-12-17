@@ -11,6 +11,7 @@ from torch import nn
 import torch.nn.functional as F
 
 from src.losses.lsnet_fine import _project, _teacher, _valid
+from src.config.fine_study import LOCAL_GEOMETRY
 
 
 def _xy(index, width):
@@ -196,16 +197,25 @@ class FineGeometry(nn.Module):
         self.weight = study.get('geo_weight', .05)
         self.distill = study.get('geo_distill_weight', .02)
         self.count = study.get('geo_neighbors', 10)
-        self.local = self.mode in ('M01', 'D13')
+        self.local = self.mode in LOCAL_GEOMETRY
+        self.negative_limit = study.get('geo_negative_limit', 2.4)
+        self.threshold = study.get('threshold', .1)
         self.window = self.mode in ('M02', 'D14')
         # Only the geometry modes add a reliability head for support points.
         with torch.random.fork_rng(devices=[]):
             self.head = _mlp(6 + (6 if self.window else 4))
             if self.local:
                 self.neighbor = _mlp(4)
+            if self.mode in ('N04', 'N05', 'N08'):
+                from .d13_rescue import D13Rescue
+                self.rescue = D13Rescue(self.mode, self.threshold)
 
     def _local(self, data, pair, u, v, x, y, real):
-        (g, a, b), cues, idx = _neighbors(data, pair, u, v, self.count)
+        if self.mode in ('N01', 'N02', 'N03'):
+            from .d13_support import make_support, refine_support
+            (g, a, b), cues, idx = make_support(self.mode, data, pair, u, v, self.count)
+        else:
+            (g, a, b), cues, idx = _neighbors(data, pair, u, v, self.count)
         point0 = _xy(a, data['hw0_c'][1]) * 8
         point1 = _xy(b, data['hw1_c'][1]) * 8
         dx = (F.pad(point0, (0, 0, 1, 0))[idx] - x[:, None]) / 8
@@ -216,10 +226,15 @@ class FineGeometry(nn.Module):
         logits = _predict(self.neighbor, evidence)
         weight = support * evidence[:, :, 2] * logits.sigmoid()
         weight = weight / weight.sum(1, keepdim=True).clamp_min(1e-6)
+        if self.mode == 'N01':
+            weight = refine_support(self.mode, dx, dy, weight, support)
         fwd, sx = _affine_error(dx, dy, weight)
         rev, sy = _affine_error(dy, dx, weight)
         count = support.sum(1)
         active = sx & sy & (count >= 4)
+        if self.mode == 'S02':
+            # Isolate the reverse residual feature, keeping eligibility fixed.
+            rev = torch.zeros_like(rev)
         feats = torch.stack((fwd, rev, count.float()/self.count, (spread * weight).sum(1)), 1)
         if self.training:
             gt, visible = _project(point0 * _scale(data, 0, g), data['T_0to1'][g])
@@ -228,7 +243,9 @@ class FineGeometry(nn.Module):
             use = support & (active & real)[:, None]
             neighbor_loss = F.binary_cross_entropy_with_logits(logits, good.float(), reduction='none')
             data['study_aux'] = self.weight * .5 * (neighbor_loss * use).sum() / use.sum().clamp_min(1)
-            if self.mode == 'D13' and data.get('fine_strength', 0):
+            if self.mode == 'S01':
+                data['study_aux'] = data['study_aux'] * 0.
+            if self.mode != 'M01' and data.get('fine_strength', 0):
                 # Teach a distribution on reliable inlier neighbors. Ground
                 # truth and the teacher never change the support used above.
                 left, right, valid = _teacher_evidence(data, g, a, b)
@@ -285,9 +302,12 @@ class FineGeometry(nn.Module):
         logits = _predict(self.head, torch.cat((common, extra), 1))
         # The neutral head is an exact identity even for p==1. Only discrete
         # selection consumes the detached result. The losses train the head.
-        delta = (logits.detach() * .5).tanh()
-        delta = torch.where(delta < 0, 2.4 * delta, .8 * delta)
-        multiplier = delta.masked_fill(~(real & active), 0.).exp()
+        delta = (logits * .5).tanh()
+        delta = torch.where(delta < 0, self.negative_limit * delta, .8 * delta)
+        if self.mode in ('N04', 'N05', 'N08'):
+            delta = self.rescue(delta, logits, common, conf, b, i, j, pair, u, v,
+                                real, active, src, dst, data)
+        multiplier = delta.detach().masked_fill(~(real & active), 0.).exp()
         p = prob.float()
         adjusted = p * multiplier / (1 + p * (multiplier - 1))
         if self.training:
@@ -299,6 +319,12 @@ class FineGeometry(nn.Module):
             valid = real & active & defined
             loss = _balanced(logits, good, valid, pair, data['T_0to1'].shape[0])
             data['study_aux'] = data.get('study_aux', 0.) + self.weight * loss
+            if self.mode in ('N06', 'N07'):
+                from src.losses.d13_decision import decision_loss
+                extra_loss, measures = decision_loss(self.mode, p, delta, valid, good, pair,
+                                                     data['T_0to1'].shape[0], self.threshold)
+                data['study_aux'] = data['study_aux'] + extra_loss
+                stats.update(measures)
             if self.mode == 'D14' and data.get('fine_strength', 0):
                 self._teach_window(data, pair, u, v, logits, valid, good)
             denom = real.sum().clamp_min(1)

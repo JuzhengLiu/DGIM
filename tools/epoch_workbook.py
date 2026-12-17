@@ -53,7 +53,9 @@ FINE_STATS = ("fine_aux", "fine_strength", "hard_peaks", "teacher_boost_fraction
               "conflicts", "unilateral_fraction", "teacher_support", "changed_view_fraction",
               "sample_fraction", "min_sample_count", "soft_precision", "true_retention",
               "rank_recoverable", "rank_fixed", "rank_worsened", "rank_changed",
-              "near_reachable", "affine_shift", "structure_gain")
+              "near_reachable", "affine_shift", "structure_gain",
+              "rescue_feasible", "rescue_band", "rescue_teacher",
+              "gate_retention", "gate_conflicts", "gate_loss")
 
 
 def _sheet(book, name, headers, widths):

@@ -1,6 +1,8 @@
 """One epoch schedule for the data loader, trainer and metrics exporter."""
 
-P20_TEACHERS = ("D13", "D14", "D15", "D16")
+D13_STUDIES = tuple(f"{prefix}{i:02d}" for prefix in ("N", "S") for i in range(1, 9))
+LOCAL_GEOMETRY = ("M01", "D13", *D13_STUDIES)
+P20_TEACHERS = ("D13", "D14", "D15", "D16", *D13_STUDIES)
 P20_STUDIES = tuple(f"M{i:02d}" for i in range(1, 13)) + P20_TEACHERS
 FINE_TEACHERS = ("L6", "L7", "L8", *P20_TEACHERS)
 

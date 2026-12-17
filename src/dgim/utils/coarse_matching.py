@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from einops.einops import rearrange
+from src.config.fine_study import LOCAL_GEOMETRY
 from src.losses.coarse_study import coarse_study, stratified_windows
 from src.losses.decision_guidance import PROTECTION_MODES, RANK_MODES, guide_windows, rank_loss, rescue_loss, set_protection_weights
 
@@ -166,7 +167,7 @@ class CoarseMatching(nn.Module):
 
         mconf = torch.maximum(conf_matrix_0_to_1[b_ids, i_ids, j_ids],
                               conf_matrix_1_to_0[b_ids, i_ids, j_ids])
-        if data.get('fine_mode') in ('M01', 'D13'):
+        if data.get('fine_mode') in LOCAL_GEOMETRY:
             # The graph must not see sampled or injected GT windows.
             data['full_coarse_ids'] = (b_ids, i_ids, j_ids, mconf)
 

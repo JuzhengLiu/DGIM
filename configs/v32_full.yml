@@ -1,0 +1,55 @@
+# 从 A3 LSNet P20 独立微调，复用 D13 的邻居蒸馏。路径在 paths.yml 的 v30_lsnet_pretrain_dir 中指定。
+# 每卡每批两个进程，四批依次执行。31.5 GB 为观测参考，超出后不停止训练。
+seed: 66
+board_limit_gb: 31.5
+parallel_memory_fraction: 0.45
+full: {finetune: 8}
+trainer:
+  OPTIMIZER: adamw
+  ADAMW_DECAY: 0.1
+  CHECKPOINT_COARSE: true
+  EARLY_STOP_ENABLED: false
+  SAVE_EVERY_N_EPOCHS: 1
+  SAVE_LAST: false
+finetune:
+  LR: 0.000125
+  WARMUP_EPOCHS: 0
+  MILESTONES: [5, 8, 11, 13]
+  MSLR_GAMMA: 0.5
+dataset: {PAIRED_AUGMENTATION: true, PAIRED_WINDOW_SAMPLING: true}
+
+# A1 F11 仅用于评估。成功图对与 SR 等价，只计算一次。
+selection:
+  reference: {pre: 0.8785848192486259, ncm: 2037.2865168539327, successes: 873, rmse_px: 2.4392800957324856}
+  # 每少 100 个正确点、5 个成功图对或每多 0.05 px 各扣 1 分，1 分等于 1 个 Pre 百分点。
+  cost_per_point: {ncm: 100, successes: 5, rmse_px: 0.05}
+
+fine_study:
+  GEO_NEIGHBORS: 10
+  GEO_WEIGHT: 0.05
+  GEO_DISTILL_WEIGHT: 0.02
+  GEO_NEGATIVE_LIMIT: 2.4
+  TEACHER_SCALE: 2.0
+  TEACHER_SCHEDULE: [0.5, 1.0, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0]
+
+# teacher 控制历史预训练教师。全部 N/S 组在微调前六轮使用 ConvNeXt-Large 缓存。
+arms:
+  N01: &d13 {backbone: LSNet, batch: 4, no_grad: false, teacher: false, parent_epoch: 20} # 稳健拟合
+  N02: *d13  # 双侧邻居
+  N03: *d13  # 邻域自适应
+  N04: *d13  # 窗口可行性保护
+  N05: *d13  # 局部视觉与峰形
+  N06: *d13  # 真峰保留约束
+  N07: *d13  # 分段难例排序
+  N08: *d13  # 教师保护临界真峰
+  S01: *d13  # 删除邻居二分类损失
+  S02: *d13  # 屏蔽反向仿射残差特征
+  S03: {<<: *d13, study: {GEO_NEIGHBORS: 6}}
+  S04: {<<: *d13, study: {GEO_NEIGHBORS: 16}}
+  S05: {<<: *d13, study: {TEACHER_SCALE: 1.0}}
+  S06: {<<: *d13, study: {TEACHER_SCALE: 4.0}}
+  S07: {<<: *d13, study: {GEO_NEGATIVE_LIMIT: 1.6}}
+  S08: {<<: *d13, study: {GEO_NEGATIVE_LIMIT: 3.2}}
+
+gpu0: [[N04, S07], [N01, S08], [N02, S03], [N06, S04]]
+gpu1: [[N05, S05], [N08, S06], [N03, S01], [N07, S02]]
