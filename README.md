@@ -1,8 +1,21 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v31**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v32**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
 v23 及更早版本已完成的 CAdamW 实验保留原优化器和权重衰减 0.01。复现历史结果时使用对应版本和运行目录中的配置；开始 AdamW 对照时使用新运行目录，以便独立保存两阶段权重和逐轮评测。
+
+### v32 从 LSNet P20 开始的 D13 改进与消融
+
+本轮使用 v31 D13 的邻域几何与邻居蒸馏结构。16 组均从 A3 预训练第 20 轮独立初始化，各自只微调 8 轮。按 [v32_full.yml](configs/v32_full.yml) 同时启动两张卡，每卡每批并行两组。详见[各组改动、动机和评测方法](docs/D13_v32.md)。
+
+在 `configs/paths.local.yml` 确认 `v30_lsnet_pretrain_dir` 指向已保存 A3 P20 的目录，`teacher_cache_dir` 指向干净图像的 DINOv3 ConvNeXt-Large 缓存。激活训练环境，在项目根目录执行以下命令。中断后恢复沿用同一目录。
+
+```bash
+bash scripts/start_v32_tmux.sh ../DGIM_outputs/training/v32_finetune_20261217
+tmux attach -t xipipei
+```
+
+两卡的逐轮权重、同卡评测、Excel、日志和综合最佳轮选择沿用下方 v31 规则。跨组比较时也要查看 D13 同轮的正确点保留、错误放行和覆盖格数。
 
 ### v31 从 LSNet P20 开始的 16 组微调
 
