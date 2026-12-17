@@ -96,6 +96,16 @@ class RescueTests(unittest.TestCase):
             self.assertAlmostEqual(total.item(), .04)
             total.backward()
 
+    def test_teacher_percentile_requires_diverse_valid_rivals_in_both_views(self):
+        model = D13Rescue('N08')
+        args = batch()
+        data = args[-1]
+        data['teacher_mask0'].zero_()
+        data['teacher_mask0'].flatten()[18] = True
+        model(*args)
+        self.assertEqual(data['guide_stats']['rescue_teacher'].item(), 0.)
+        self.assertAlmostEqual(data['study_teacher'].item(), .01)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -78,9 +78,9 @@ class D13Rescue(nn.Module):
 
         # N08. The teacher must beat spatially distinct distractors in both
         # directions. A correct fine point is still required independently.
-        left, right, valid = _teacher_evidence(data, pair, u, v)
+        left, right, valid = _teacher_evidence(data, pair, u, v, percentiles=True)
         good, defined = _point_targets(data, pair, src, dst)
-        trusted = valid & (torch.minimum(left, right) > .02)
+        trusted = valid & (torch.minimum(left, right) >= .75)
         at_risk = (torch.logit(peak, eps=1e-6) > self.cut) & (margin < .55)
         keep = trusted & real & active & defined & good & at_risk
         term = (F.softplus(-logits) * keep).sum() / keep.sum().clamp_min(1)

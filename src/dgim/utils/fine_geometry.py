@@ -74,7 +74,7 @@ def _window_targets(data, pair, u, v):
 
 
 @torch.no_grad()
-def _teacher_evidence(data, pair, u, v):
+def _teacher_evidence(data, pair, u, v, *, percentiles=False):
     """Compare paired cells against a sparse bank of spatially distinct regions."""
     banks = []
     for view in (0, 1):
@@ -92,6 +92,12 @@ def _teacher_evidence(data, pair, u, v):
         sim = (q @ k[:, ids].transpose(1, 2))[pair, src]
         gap = _xy(ids, width) - _xy(dst, width)[:, None]
         other = valid[pair[:, None], ids] & (gap.square().sum(-1) >= 4)
+        if percentiles:
+            # A weak peak may still be distinctive in both images. Compare
+            # only to valid, spatially separate cells, counting ties against it.
+            count = other.sum(-1)
+            wins = (other & (sim < score[:, None])).sum(-1)
+            return (wins / count.clamp_min(1)).masked_fill(count < 8, -2.)
         return sim.masked_fill(~other, -2).amax(-1)
 
     left, right = banks
@@ -99,6 +105,8 @@ def _teacher_evidence(data, pair, u, v):
     fwd = competitor(left, right, u, v)
     rev = competitor(right, left, v, u)
     valid = left[1][pair, u] & right[1][pair, v] & (fwd > -2) & (rev > -2)
+    if percentiles:
+        return fwd, rev, valid
     return score - fwd, score - rev, valid
 
 
