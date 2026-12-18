@@ -1,0 +1,37 @@
+# v34 与 v31 D13 同一数据、随机种子、P20 起点、训练与评测日程。
+# 主结果固定 F6。L1、M01、S01、S02、S07、D13、S08 的历史 F6 直接复用。
+seed: 66
+board_limit_gb: 26.6  # 整卡十进制 GB，给 27 GB 上限留余量
+gpu_headroom_gb: null
+parallel_memory_fraction: 0.35
+full: {pretrain: 20, finetune: 8}
+report_epoch: 6
+trainer:
+  OPTIMIZER: adamw
+  ADAMW_DECAY: 0.1
+  CHECKPOINT_COARSE: true
+  EARLY_STOP_ENABLED: false
+  SAVE_EVERY_N_EPOCHS: 1
+  SAVE_LAST: false
+  CUDA_MEMORY_FRACTION: 0.45
+finetune:
+  LR: 0.000125
+  WARMUP_EPOCHS: 0
+  MILESTONES: [5, 8, 11, 13]
+  MSLR_GAMMA: 0.5
+dataset: {PAIRED_AUGMENTATION: true, PAIRED_WINDOW_SAMPLING: true}
+fine_study:
+  GEO_NEIGHBORS: 10
+  GEO_WEIGHT: 0.05
+  GEO_DISTILL_WEIGHT: 0.02
+  GEO_NEGATIVE_LIMIT: 2.4
+  TEACHER_SCALE: 2.0
+  TEACHER_SCHEDULE: [0.5, 1.0, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0]
+
+# teacher 只管原版预训练教师。微调教师由 MODE 和 TEACHER_SCHEDULE 控制。
+arms:
+  W01: &base {backbone: LSNet, batch: 4, no_grad: false, teacher: false, parent_epoch: 20, size: 512}
+  W02: *base  # W01 屏蔽正反仿射残差，W02 屏蔽细窗口四项峰形特征
+  P08: {<<: *base, study: {MODE: D13, GEO_NEGATIVE_LIMIT: 0.8}}
+  P40: {<<: *base, study: {MODE: D13, GEO_NEGATIVE_LIMIT: 4.0}}
+  Z256: {<<: *base, size: 256, study: {MODE: D13}}  # 独立缓存、从头预训练至 P20

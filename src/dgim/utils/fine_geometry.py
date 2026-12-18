@@ -290,6 +290,10 @@ class FineGeometry(nn.Module):
         if self.mode == 'S02':
             # Isolate the reverse residual feature, keeping eligibility fixed.
             rev = torch.zeros_like(rev)
+        elif self.mode == 'W01':
+            # Remove both affine residual inputs. Support, stability checks
+            # and the other two geometric inputs stay identical to D13.
+            fwd, rev = torch.zeros_like(fwd), torch.zeros_like(rev)
         feats = torch.stack((fwd, rev, count.float()/self.count, (spread * weight).sum(1)), 1)
         if self.training:
             gt, visible = _project(point0 * _scale(data, 0, g), data['T_0to1'][g])
@@ -355,6 +359,10 @@ class FineGeometry(nn.Module):
         norm = c / c.sum((1, 2), keepdim=True).clamp_min(1e-8)
         entropy = -(norm * norm.clamp_min(1e-10).log()).sum((1, 2)) / math.log(c.shape[-1]**2)
         common = torch.stack((peak, runner, peak-runner, entropy, fwd, rev), 1)
+        if self.mode == 'W02':
+            # Only hide fine-window cues from the gate. The peak still
+            # defines the original candidate probability and fine loss.
+            common = torch.cat((torch.zeros_like(common[:, :4]), common[:, 4:]), 1)
         if self.local:
             extra, active = self._local(data, pair, u, v, x, y, real)
         elif self.window:

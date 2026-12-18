@@ -4,7 +4,7 @@ import unittest
 
 import torch
 
-from src.config.fine_study import V33_STUDIES
+from src.config.fine_study import V33_STUDIES, V34_ABLATIONS
 from src.dgim.utils.fine_geometry import FineGeometry, _affine_error, _conflicts, _window_targets
 
 
@@ -38,7 +38,7 @@ def fixture():
 
 class GeometryTests(unittest.TestCase):
     def test_identity_recalibration_and_excluding_injected_gt(self):
-        for mode in ('M01', 'D13', 'M02', 'D14', 'M05', *V33_STUDIES):
+        for mode in ('M01', 'D13', 'M02', 'D14', 'M05', *V33_STUDIES, *V34_ABLATIONS):
             args = fixture()
             model = FineGeometry({'mode': mode})
             q = model(*args)
@@ -52,7 +52,7 @@ class GeometryTests(unittest.TestCase):
             for param in model.parameters():
                 self.assertIsNotNone(param.grad)
                 self.assertTrue(torch.isfinite(param.grad).all())
-            if mode in ('D13', 'D14'):
+            if mode in ('D13', 'D14', *V34_ABLATIONS):
                 self.assertGreater(data['guide_stats']['geo_teacher_fraction'].item(), 0.)
                 self.assertGreaterEqual(data['study_teacher'].item(), 0.)
             with torch.no_grad():
@@ -62,7 +62,7 @@ class GeometryTests(unittest.TestCase):
             self.assertEqual(corrected[-1].item(), args[4][-1].item())
 
     def test_teacher_never_needed_at_evaluation_or_after_schedule(self):
-        for mode in ('D13', 'D14', *V33_STUDIES):
+        for mode in ('D13', 'D14', *V33_STUDIES, *V34_ABLATIONS):
             args = fixture()
             data = args[-1]
             for key in list(data):
@@ -93,7 +93,7 @@ class GeometryTests(unittest.TestCase):
         self.assertFalse(ok.item())
 
     def test_empty_support_and_no_selected_peaks(self):
-        for mode in ('M01', 'D13', 'M02', 'D14', 'M05', *V33_STUDIES):
+        for mode in ('M01', 'D13', 'M02', 'D14', 'M05', *V33_STUDIES, *V34_ABLATIONS):
             args = fixture()
             data = args[-1]
             model = FineGeometry({'mode': mode})
@@ -103,6 +103,24 @@ class GeometryTests(unittest.TestCase):
             total = data['study_aux'] + data.get('study_teacher', 0.)
             self.assertEqual(total.item(), 0.)
             total.backward()
+
+    def test_gate_input_ablations_keep_eligibility_and_all_other_evidence(self):
+        def evidence(mode):
+            args = fixture()
+            model = FineGeometry({'mode': mode})
+            features = []
+            model.head.register_forward_pre_hook(lambda _, x: features.append(x[0].detach()))
+            model(*args)
+            return features[0], args[-1]['guide_stats']['geo_active']
+
+        full, eligible = evidence('D13')
+        for mode, cols in [('W01', slice(6, 8)), ('W02', slice(0, 4))]:
+            measured, active = evidence(mode)
+            expected = full.clone()
+            self.assertTrue(expected[:, cols].any())
+            expected[:, cols] = 0.
+            torch.testing.assert_close(measured, expected)
+            torch.testing.assert_close(active, eligible)
 
     def test_window_feasibility_respects_scale_padding_and_uncertainty(self):
         data = fixture()[-1]

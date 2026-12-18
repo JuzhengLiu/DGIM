@@ -66,6 +66,7 @@ def metadata(path):
     return dict(checkpoint=str(path.resolve()), run=run["run_name"], arm=trainer["EXP_NAME"],
                 stage=run["stage"], epoch=int(obj["epoch"]) + 1, step=int(obj["global_step"]),
                 batch=trainer["BATCH_SIZE"], optimizer=trainer["OPTIMIZER"], teacher=config["TEACHER"],
+                input_size=config.get("DATASET", {}).get("MGDPT_IMG_RESIZE", 512),
                 fine_study=config.get("DGIM", {}).get("FINE_STUDY", {}),
                 no_grad_match=config.get("DGIM", {}).get("FINE", {}).get("NO_GRAD_MATCH", False),
                 pair_order_sha256=run.get("pair_order_sha256"), pair_count=run.get("pair_count"),

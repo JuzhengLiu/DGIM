@@ -79,16 +79,21 @@ def summarize(rows):
     return [len(rows), precision, ncm, sum(row[2] for row in rows), success, rmse]
 
 
-def read_gray(archive, path):
+def read_gray(archive, path, size=512):
     color = cv2.imdecode(np.frombuffer(archive.read(str(path)), np.uint8), cv2.IMREAD_COLOR)
     gray = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
     if gray.shape != (512, 512):
         raise ValueError(f"Expected a 512 x 512 test image: {path}")
+    if size != 512:
+        gray = cv2.resize(gray, (size, size), interpolation=cv2.INTER_LINEAR)
     return torch.from_numpy(gray).float().div_(255)[None, None].to("cuda:0", dtype=torch.float16)
 
 
 def coarse_truth(batch, transform):
     """Union of both rounded, in-bounds homography maps in resized image coordinates."""
+    if "scale0" in batch:
+        source, target = (np.diag([*batch[f"scale{i}"][0].tolist(), 1.]) for i in (0, 1))
+        transform = np.linalg.inv(target) @ transform @ source
     h0, w0 = batch["hw0_c"]
     h1, w1 = batch["hw1_c"]
     stride = batch["hw0_i"][0] // h0
@@ -137,15 +142,20 @@ def matching_diagnostics(batch, transform, threshold):
 def score(checkpoint, archive, truth, diagnostics=None):
     configure_determinism()
     matcher = load_matcher(checkpoint, device="cuda:0", half=True)
+    size = matcher.training_image_size
     groups = defaultdict(list)
     previous = None
     for path in truth:
         subset, group = path.parts[-4:-2]
         if path.parent != previous:
-            reference = read_gray(archive, path.parent / "00.PNG")
+            reference = read_gray(archive, path.parent / "00.PNG", size)
             previous = path.parent
-        batch = {"image0": reference, "image1": read_gray(archive, path.with_suffix(".PNG")),
+        batch = {"image0": reference, "image1": read_gray(archive, path.with_suffix(".PNG"), size),
                  "count_fine_windows": diagnostics is not None}
+        if size != 512:
+            # DGIM applies these factors to both subpixel endpoints, as in
+            # training. All test errors and the 5 px cutoff stay at 512.
+            batch["scale0"] = batch["scale1"] = torch.full((1, 2), 512 / size, device=reference.device)
         matcher(batch)
         transform = np.load(io.BytesIO(archive.read(str(path))), allow_pickle=False)
         diagnostic = {} if diagnostics is not None else None

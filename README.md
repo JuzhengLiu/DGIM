@@ -1,8 +1,22 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v33**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v34**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
 v23 及更早版本已完成的 CAdamW 实验保留原优化器和权重衰减 0.01。复现历史结果时使用对应版本和运行目录中的配置；开始 AdamW 对照时使用新运行目录，以便独立保存两阶段权重和逐轮评测。
+
+### v34 固定 D13 第 6 轮的论文实验
+
+主模型固定为 v31 D13 微调第 6 轮，来自 A3 LSNet 预训练第 20 轮。DGIM 对照只加载作者的 `dgim_512.ckpt`。训练设置见 [v34_train.yml](configs/v34_train.yml)，沿用 batch 4、AdamW、种子 66 和原数据顺序。W01 从门控输入移除双向仿射残差，W02 移除精匹配窗口的四个峰形特征。P08 和 P40 仅将负向修正上限设为 0.8 和 4.0，复用 1.6、2.4、3.2。各组微调 8 轮，固定第 6 轮比较。Z256 单独从头训练 20 轮后再微调，缓存、数据清单、检查点与 512 分开。
+
+在各自的 tmux 窗口中运行前两行，两卡完成后再运行第三行。默认每张卡串行，显存允许时在前两行末尾加 `--jobs 2`。相同命令可从已完成轮次继续。小测另指定运行目录并加 `--smoke-pairs 8`。
+
+```bash
+python tools/run_v34_train.py --gpu 0 --run-dir ../DGIM_outputs/training/v34 --arms W01 P08
+python tools/run_v34_train.py --gpu 1 --run-dir ../DGIM_outputs/training/v34 --arms W02 P40
+python tools/run_v34_train.py --gpu 0 --run-dir ../DGIM_outputs/training/v34 --arms Z256
+```
+
+[公开评测说明](tools/v34_external/README.md)列出各模型的代码和权重、计时范围以及可视化命令。评测按匹配置信度最多取 4096 对，在同一 512 坐标系内使用 5 像素阈值，每对图像至少 20 个正确匹配才算成功。主指标在图对上等权平均。
 
 ### v33 四组 DINOv3 引导的 LSNet 微调
 

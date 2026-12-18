@@ -20,6 +20,7 @@ def load_matcher(checkpoint_path, device='cuda', half=False):
     matcher.load_state_dict(state, strict=True)
     matcher.eval()
     matcher = reparameter(matcher).to(device)
+    matcher.training_image_size = checkpoint.get('training_config', {}).get('DATASET', {}).get('MGDPT_IMG_RESIZE', 512)
     if half:
         matcher.half()
     return matcher

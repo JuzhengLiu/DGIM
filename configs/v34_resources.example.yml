@@ -1,0 +1,10 @@
+# 将本文件放到独立的评测资源目录下，命名为 resources.yml。相对路径均从该目录解析。
+paths:
+  archive: ../test_datasets/DGIM_test_datasets.zip
+  D13: ../DGIM_outputs/checkpoints/v31/574114bbe02f/D13/finetune/gpu0/epoch=006-step=0010842.ckpt
+  DGIM: ../DGIM_weights/dgim_512.ckpt
+  eloftr: EfficientLoFTR-main
+  loftr: LoFTR-master
+  superglue: SuperGluePretrainedNetwork-master
+  swin: weights/swinmatcher_512.ckpt
+  # 仅在完成 256 训练后添加 D13_256，对应 size256/gpu0/Z256/fixed_f6.yml 中的 checkpoint。

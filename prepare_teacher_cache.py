@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 
 import torch
+import yaml
 
 from src.config.paths import load_paths
 from src.config.training import load_stage_config
@@ -19,6 +20,7 @@ def parse_args():
     parser.add_argument('--model-config', help='Model configuration override, as in train.py.')
     parser.add_argument('--data-config', help='Data configuration override, as in train.py.')
     parser.add_argument('--device', default='cuda', help='Offline extraction device, e.g. cuda or cpu.')
+    parser.add_argument('--selected-only', action='store_true', help='Use the pairs in paths.train_pairs_manifest.')
     return parser.parse_args()
 
 
@@ -35,6 +37,12 @@ def main():
     if not source.is_file():
         raise FileNotFoundError(f'Teacher source not found: {source}')
     pairs = enumerate_training_pairs(root)
+    selection_sha = None
+    if args.selected_only:
+        selection = yaml.safe_load(Path(paths['train_pairs_manifest']).read_text(encoding='utf-8'))
+        selection_sha = selection['selection_sha256']
+        by_target = {Path(pair['image1_path']).relative_to(root).as_posix(): pair for pair in pairs}
+        pairs = [by_target[entry] for entry in selection['targets']]
     images = sorted({pair[key] for pair in pairs for key in ('image0_path', 'image1_path')})
     if not images:
         raise ValueError(f'No referenced training images found in {root}.')
@@ -45,7 +53,7 @@ def main():
     model = load_frozen_teacher(paths['teacher_source_dir'], checkpoint, device)
     cache = TeacherCache.create(
         paths['teacher_cache_dir'], root, checkpoint, source, len(images),
-        img_resize=resize, df=df, img_padding=padding,
+        img_resize=resize, df=df, img_padding=padding, selection_sha256=selection_sha,
     )
     print(f'Encoding {len(images)} unique training images on {device}; cache: {cache.directory}')
     for index, image_path in enumerate(images, start=1):
