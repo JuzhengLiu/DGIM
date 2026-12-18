@@ -1,0 +1,42 @@
+# A3 LSNet P20 路径沿用 paths.yml 中的 v30_lsnet_pretrain_dir。
+# 双卡各并发两个独立微调进程，31.5 GB 仅用于记录整卡峰值。
+seed: 66
+board_limit_gb: 31.5
+parallel_memory_fraction: 0.45
+full: {finetune: 8}
+trainer:
+  OPTIMIZER: adamw
+  ADAMW_DECAY: 0.1
+  CHECKPOINT_COARSE: true
+  EARLY_STOP_ENABLED: false
+  SAVE_EVERY_N_EPOCHS: 1
+  SAVE_LAST: false
+finetune:
+  LR: 0.000125
+  WARMUP_EPOCHS: 0
+  MILESTONES: [5, 8, 11, 13]
+  MSLR_GAMMA: 0.5
+dataset: {PAIRED_AUGMENTATION: true, PAIRED_WINDOW_SAMPLING: true}
+
+# 与 v32 相同，按 A1 F11 参照选综合最佳，另列各组最高 Pre。
+selection:
+  reference: {pre: 0.8785848192486259, ncm: 2037.2865168539327, successes: 873, rmse_px: 2.4392800957324856}
+  cost_per_point: {ncm: 100, successes: 5, rmse_px: 0.05}
+
+fine_study:
+  GEO_NEIGHBORS: 10
+  GEO_WEIGHT: 0.05
+  GEO_DISTILL_WEIGHT: 0.02
+  GEO_NEGATIVE_LIMIT: 2.4
+  TEACHER_SCALE: 2.0
+  TEACHER_SCHEDULE: [0.5, 1.0, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0]
+
+# teacher 仅控制旧预训练教师。四组的微调教师均按上面的日程读取 DINOv3 ConvNeXt-Large 缓存。
+arms:
+  T1: &p20 {backbone: LSNet, batch: 4, no_grad: false, teacher: false, parent_epoch: 20} # 双侧自适应邻域
+  T2: *p20  # 实际拟合权重蒸馏
+  T3: *p20  # 几何验证蒸馏
+  T4: *p20  # 动态正确峰保留
+
+gpu0: [[T1, T2]]
+gpu1: [[T3, T4]]

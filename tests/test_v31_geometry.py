@@ -4,6 +4,7 @@ import unittest
 
 import torch
 
+from src.config.fine_study import V33_STUDIES
 from src.dgim.utils.fine_geometry import FineGeometry, _affine_error, _conflicts, _window_targets
 
 
@@ -22,7 +23,7 @@ def fixture():
     conf.requires_grad_()
     mid = torch.full_like(w, 12)
     data = dict(b_ids=torch.zeros_like(w), i_ids=u, j_ids=v,
-                gt_mask=w == len(w)-1, T_0to1=torch.eye(3)[None],
+                gt_mask=w == len(w)-1, T_0to1=torch.eye(3)[None], T_1to0=torch.eye(3)[None],
                 hw0_c=(8, 8), hw1_c=(8, 8), mask0=mask, mask1=mask,
                 conf_matrix_0_to_1=eye, conf_matrix_1_to_0=eye,
                 full_coarse_ids=(zeros, ids, ids, torch.ones_like(ids).float()),
@@ -37,7 +38,7 @@ def fixture():
 
 class GeometryTests(unittest.TestCase):
     def test_identity_recalibration_and_excluding_injected_gt(self):
-        for mode in ('M01', 'D13', 'M02', 'D14', 'M05'):
+        for mode in ('M01', 'D13', 'M02', 'D14', 'M05', *V33_STUDIES):
             args = fixture()
             model = FineGeometry({'mode': mode})
             q = model(*args)
@@ -61,7 +62,7 @@ class GeometryTests(unittest.TestCase):
             self.assertEqual(corrected[-1].item(), args[4][-1].item())
 
     def test_teacher_never_needed_at_evaluation_or_after_schedule(self):
-        for mode in ('D13', 'D14'):
+        for mode in ('D13', 'D14', *V33_STUDIES):
             args = fixture()
             data = args[-1]
             for key in list(data):
@@ -71,7 +72,7 @@ class GeometryTests(unittest.TestCase):
             data['fine_strength'] = 0.
             q = model(*args)
             self.assertNotIn('study_teacher', data)
-            for key in ('T_0to1', 'gt_mask', 'mask0', 'mask1'):
+            for key in ('T_0to1', 'T_1to0', 'gt_mask', 'mask0', 'mask1'):
                 del data[key]
             model.eval()
             data['fine_strength'] = 1.
@@ -92,7 +93,7 @@ class GeometryTests(unittest.TestCase):
         self.assertFalse(ok.item())
 
     def test_empty_support_and_no_selected_peaks(self):
-        for mode in ('M01', 'D13', 'M02', 'D14', 'M05'):
+        for mode in ('M01', 'D13', 'M02', 'D14', 'M05', *V33_STUDIES):
             args = fixture()
             data = args[-1]
             model = FineGeometry({'mode': mode})

@@ -1,8 +1,30 @@
 # DGIM：定制 RepViT 与训练期 DINOv3 引导
 
-当前版本 **v32**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
+当前版本 **v33**。新启动的预训练和微调默认使用 PyTorch AdamW，权重衰减为 0.1。[作者代码](https://github.com/LotrL/DGIM) · [版本记录](CHANGELOG.md)
 
 v23 及更早版本已完成的 CAdamW 实验保留原优化器和权重衰减 0.01。复现历史结果时使用对应版本和运行目录中的配置；开始 AdamW 对照时使用新运行目录，以便独立保存两阶段权重和逐轮评测。
+
+### v33 四组 DINOv3 引导的 LSNet 微调
+
+使用 [v33_full.yml](configs/v33_full.yml) 从相同的 A3 P20 独立微调。两张卡各并行两组，每组 batch 4、AdamW、种子 66，8 轮中每轮均保存权重并在同卡评测 890 对。先在本机路径配置中确认 `v30_lsnet_pretrain_dir` 和 `teacher_cache_dir`，在训练环境的仓库根目录执行以下命令。
+
+```bash
+bash scripts/start_v33_tmux.sh ../DGIM_outputs/training/v33_finetune_20261218
+tmux attach -t xipipei
+```
+
+恢复时沿用原运行目录。每卡的 `gpu0` 或 `gpu1` 下保存总日志 `tmux.txt`、各组 `finetune.txt` 和 `epoch_metrics.xlsx`，两卡共用 `best_epochs.xlsx`。完整权重由各卡 `paths.yml` 中的 `checkpoint_dir` 定位。
+
+| 显卡 | 组别 | 相对 D13 的改动 |
+|---|---|---|
+| GPU 0 | T1 | 两图独立选用 5、9、13 格邻域，先取两侧共有邻居，再单侧补齐。 |
+| GPU 0 | T2 | 在可信邻居中蒸馏粗置信度与可靠性相乘后的相对拟合权重。粗置信度不接受蒸馏梯度。 |
+| GPU 1 | T3 | 在可信集合内重新分配相同的总权重。教师建议降低双向中心投影的平均像素误差且拟合稳定时，才蒸馏该组相对权重。 |
+| GPU 1 | T4 | 以 0.08 乘以错误候选的软拦截率来调整 94% 正确峰保留约束。该倍率停止梯度。 |
+
+T2–T4 采用 N03 自适应邻域。T1、T4 沿用 D13 的蒸馏目标。四组读 DINOv3 ConvNeXt-Large 缓存的强度均为 0.5、1、1、1、1、0.5、0、0。`teacher: false` 只关闭旧版预训练教师。评测不读教师与几何真值作为模型输入。
+
+逐轮表中 `geo_teacher_fraction` 为实际接受蒸馏的比例，`geo_eligible_fraction` 为验证前比例。`geo_kl_grad` 是按候选统计的未加权 KL 对邻居分数的梯度范数均值。T3 的 `geo_student_px`、`geo_proposal_px` 在可验证的相同候选上比较，`geo_gain_px` 只统计采纳建议的候选。T4 的 `gate_weight` 已含 0.08。所有这些训练统计均按批次记录，再按批量大小汇总。
 
 ### v32 从 LSNet P20 开始的 D13 改进与消融
 

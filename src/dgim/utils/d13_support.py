@@ -3,6 +3,7 @@
 import torch
 import torch.nn.functional as F
 
+from src.config.fine_study import V33_STUDIES
 from .fine_geometry import _neighbors, _xy
 
 
@@ -22,17 +23,26 @@ def _lookup(hw, size, batch, src, dst, pair, u, v, radius):
     return ids.masked_fill(~valid, 0), offsets
 
 
-def _opposite_near(ids, points, center, w):
+def _adaptive_box(ids, delta, count):
+    """Smallest 5/9/13-cell square containing enough independent predictions."""
+    ring = delta.abs().amax(1)
+    enough2 = ((ids > 0) & (ring <= 2)).sum(1, keepdim=True) >= count
+    enough4 = ((ids > 0) & (ring <= 4)).sum(1, keepdim=True) >= count
+    radius = torch.where(enough2, 2, torch.where(enough4, 4, 6))
+    return ids.masked_fill(ring > radius, 0), radius
+
+
+def _opposite_near(ids, points, center, w, radius):
     other = F.pad(points, (1, 0))[ids]
     dx = other % w - (center % w)[:, None]
     dy = other // w - (center // w)[:, None]
-    return (dx.abs() <= 4) & (dy.abs() <= 4)
+    return (dx.abs() <= radius) & (dy.abs() <= radius)
 
 
 @torch.no_grad()
 def make_support(mode, data, pair, u, v, count):
     """Use only mutual predictions before DGIM sampling and GT padding."""
-    if mode not in ('N02', 'N03'):
+    if mode not in ('N02', 'N03', *V33_STUDIES):
         return _neighbors(data, pair, u, v, count)
     g, a, b, _ = data['full_coarse_ids']
     pf, pr = data['conf_matrix_0_to_1'], data['conf_matrix_1_to_0']
@@ -42,24 +52,25 @@ def make_support(mode, data, pair, u, v, count):
     quality = (fwd * rev).sqrt()
     padded = F.pad(quality, (1, 0))
     h0, h1 = data['hw0_c'], data['hw1_c']
-    ids, delta = _lookup(h0, len(pf), g, a, b, pair, u, v, 4 if mode == 'N02' else 6)
+    limit = 4 if mode == 'N02' else 6
+    ids, delta = _lookup(h0, len(pf), g, a, b, pair, u, v, limit)
     distance = 1 + .1 * delta.square().sum(-1)
-    if mode == 'N02':
+    radius0 = radius1 = limit
+    if mode != 'N02':
+        ids, radius0 = _adaptive_box(ids, delta, count)
+    if mode in ('N02', 'T1'):
+        other, _ = _lookup(h1, len(pf), g, b, a, pair, v, u, limit)
+        if mode == 'T1':
+            # The same patch can be dense in only one view. Select each
+            # radius independently before computing the intersection.
+            other, radius1 = _adaptive_box(other, delta, count)
         # Every mutual edge near both endpoints occurs in both lists. Keep it
         # once on the source side, above all one-sided candidates (p <= 1).
-        other, _ = _lookup(h1, len(pf), g, b, a, pair, v, u, 4)
-        both = _opposite_near(ids, b, v, h1[1])
-        other = other.masked_fill(_opposite_near(other, a, u, h0[1]), 0)
+        both = _opposite_near(ids, b, v, h1[1], radius1)
+        other = other.masked_fill(_opposite_near(other, a, u, h0[1], radius0), 0)
         priority = torch.cat((padded[ids] / distance + both, padded[other] / distance), 1)
         ids = torch.cat((ids, other), 1)
     else:
-        # N03. Use the smallest box with enough independent predictions.
-        # Sparse patches can borrow evidence up to six cells away.
-        ring = delta.abs().amax(1)
-        enough2 = ((ids > 0) & (ring <= 2)).sum(1) >= count
-        enough4 = ((ids > 0) & (ring <= 4)).sum(1) >= count
-        radius = torch.where(enough2, 2, torch.where(enough4, 4, 6))
-        ids = ids.masked_fill(ring > radius[:, None], 0)
         priority = padded[ids] / distance
     order = priority.masked_fill(ids == 0, -1).argsort(dim=1, descending=True, stable=True)
     return (g, a, b), torch.stack((fwd, rev, quality), 1), ids.gather(1, order[:, :count])

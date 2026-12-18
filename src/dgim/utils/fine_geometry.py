@@ -11,7 +11,7 @@ from torch import nn
 import torch.nn.functional as F
 
 from src.losses.lsnet_fine import _project, _teacher, _valid
-from src.config.fine_study import LOCAL_GEOMETRY
+from src.config.fine_study import LOCAL_GEOMETRY, V33_STUDIES
 
 
 def _xy(index, width):
@@ -136,7 +136,7 @@ def _neighbors(data, pair, u, v, count):
     return (g, a, b), torch.stack((fwd, rev, quality), -1), support
 
 
-def _affine_error(x, y, weight):
+def _affine_offset(x, y, weight):
     """Weighted local affine prediction at x=0, using a centered 2x2 covariance."""
     mx, my = (v.mul(weight[..., None]).sum(1) for v in (x, y))
     a, b = (x - mx[:, None]).unbind(-1)
@@ -152,8 +152,55 @@ def _affine_error(x, y, weight):
     cy = (xx*dy - xy*dx) / det.clamp_min(1e-4)
     factor = weight * (a*cx[:, None] + b*cy[:, None])
     correction = (factor[..., None] * (y - my[:, None])).sum(1)
-    error = (my - correction).norm(dim=-1)
-    return error.clamp_max(16), stable
+    return my - correction, stable
+
+
+def _affine_error(x, y, weight):
+    offset, stable = _affine_offset(x, y, weight)
+    return offset.norm(dim=-1).clamp_max(16), stable
+
+
+def _fit_log_prob(logits, quality, trusted):
+    """Restrict the actual affine weights to the teacher's trusted support."""
+    log_mass = quality.detach().float().clamp_min(1e-30).log() + F.logsigmoid(logits.float())
+    return F.log_softmax(log_mass.masked_fill(~trusted, -1e4), dim=1)
+
+
+def _redistribute(weight, trusted, q):
+    mass = (weight * trusted).sum(1, keepdim=True)
+    return torch.where(trusted, mass * q, weight)
+
+
+@torch.no_grad()
+def _verify_teacher(data, pair, x, y, dx, dy, weight, trusted, q, eligible):
+    """Validate a proposed fit against true projections of BOTH fine endpoints.
+
+    x, y are resized pixels. Each fitted intercept is in coarse cells relative
+    to the other endpoint, which may itself be an incorrect correspondence.
+    """
+    proposed = _redistribute(weight, trusted, q)
+    s0, s1 = _scale(data, 0, pair), _scale(data, 1, pair)
+    truth1, vis1 = _project(x * s0, data['T_0to1'][pair])
+    truth0, vis0 = _project(y * s1, data['T_1to0'][pair])
+
+    def error(w):
+        forward, ok1 = _affine_offset(dx, dy, w)
+        reverse, ok0 = _affine_offset(dy, dx, w)
+        e1 = ((y + 8 * forward) * s1 - truth1).norm(dim=1)
+        e0 = ((x + 8 * reverse) * s0 - truth0).norm(dim=1)
+        return .5 * (e1 + e0), ok0 & ok1
+
+    student, stable0 = error(weight)
+    teacher, stable1 = error(proposed)
+    usable = eligible & vis0 & vis1 & stable0 & stable1
+    accepted = usable & (teacher < student)
+    count = usable.sum().clamp_min(1)
+    stats = dict(geo_acceptance=accepted.sum() / count,
+                 geo_student_px=student.masked_fill(~usable, 0.).sum() / count,
+                 geo_proposal_px=teacher.masked_fill(~usable, 0.).sum() / count,
+                 geo_gain_px=(student - teacher).masked_fill(~accepted, 0.).sum()
+                 / accepted.sum().clamp_min(1))
+    return accepted, stats
 
 
 @torch.no_grad()
@@ -219,7 +266,7 @@ class FineGeometry(nn.Module):
                 self.rescue = D13Rescue(self.mode, self.threshold)
 
     def _local(self, data, pair, u, v, x, y, real):
-        if self.mode in ('N01', 'N02', 'N03'):
+        if self.mode in ('N01', 'N02', 'N03', *V33_STUDIES):
             from .d13_support import make_support, refine_support
             (g, a, b), cues, idx = make_support(self.mode, data, pair, u, v, self.count)
         else:
@@ -263,7 +310,20 @@ class FineGeometry(nn.Module):
                 target = target - spread * .25
                 reliable = trusted.sum(1) >= 2
                 q = F.softmax(target.masked_fill(~trusted, -1e4), 1)
-                log_p = F.log_softmax(logits.masked_fill(~use, -1e4), 1)
+                if self.mode in ('T2', 'T3'):
+                    stats = data['guide_stats']
+                    stats['geo_eligible_fraction'] = reliable.sum() / real.sum().clamp_min(1)
+                    if self.mode == 'T3':
+                        reliable, verification = _verify_teacher(
+                            data, pair, x, y, dx, dy, weight, trusted, q, reliable)
+                        stats.update(verification)
+                    log_p = _fit_log_prob(logits, evidence[:, :, 2], trusted)
+                    # L2 norm of each unscaled KL gradient w.r.t. neighbor logits.
+                    with torch.no_grad():
+                        grad = (log_p.exp() - q) * torch.sigmoid(-logits) * trusted
+                        stats['geo_kl_grad'] = (grad.norm(dim=1) * reliable).sum() / reliable.sum().clamp_min(1)
+                else:
+                    log_p = F.log_softmax(logits.masked_fill(~use, -1e4), 1)
                 kl = (q * (q.clamp_min(1e-12).log() - log_p)).sum(1).clamp_min(0)
                 data['study_teacher'] = self.distill * (kl * reliable).sum() / reliable.sum().clamp_min(1)
                 data['guide_stats']['geo_teacher_fraction'] = reliable.sum() / real.sum().clamp_min(1)
@@ -327,7 +387,7 @@ class FineGeometry(nn.Module):
             valid = real & active & defined
             loss = _balanced(logits, good, valid, pair, data['T_0to1'].shape[0])
             data['study_aux'] = data.get('study_aux', 0.) + self.weight * loss
-            if self.mode in ('N06', 'N07'):
+            if self.mode in ('N06', 'N07', 'T4'):
                 from src.losses.d13_decision import decision_loss
                 extra_loss, measures = decision_loss(self.mode, p, delta, valid, good, pair,
                                                      data['T_0to1'].shape[0], self.threshold)

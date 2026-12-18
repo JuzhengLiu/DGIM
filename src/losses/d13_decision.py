@@ -12,17 +12,26 @@ def decision_loss(mode, probability, delta, valid, good, pair, batch_size, thres
     p = probability.detach().float()
     margin = torch.logit(p, eps=1e-6) - math.log(threshold / (1 - threshold)) + delta
     members = (torch.arange(batch_size, device=p.device)[:, None] == pair) & valid
-    if mode == 'N06':
+    if mode in ('N06', 'T4'):
         original_true = members & good & (p > threshold)
         count = original_true.sum(1)
         gate = torch.sigmoid(margin / .15)
         retained = (original_true * gate).sum(1) / count.clamp_min(1)
         represented = (count > 0).float()
         weights = represented / represented.sum().clamp_min(1)
+        stats = {'gate_retention': (weights * retained.detach()).sum()}
+        if mode == 'T4':
+            # Reduce recall pressure on pairs already passing many false peaks.
+            # Stop the gate from minimizing this loss by admitting more errors.
+            original_false = members & ~good & (p > threshold)
+            false_retained = ((original_false * gate.detach()).sum(1)
+                              / original_false.sum(1).clamp_min(1))
+            stats['gate_false_retention'] = (weights * false_retained).sum()
+            weights = weights * (1. - false_retained)
+            stats['gate_weight'] = .08 * weights.sum()
         # A one-sided recall constraint on the D13 decision, independently
         # per pair. The original balanced correct/incorrect BCE stays active.
         loss = .08 * (weights * F.relu(.94 - retained)).sum()
-        stats = {'gate_retention': (weights * retained.detach()).sum()}
     else:
         # Rank only proposals of similar raw confidence in the SAME image
         # pair. Bounded top-k avoids a quadratic all-proposals loss.
